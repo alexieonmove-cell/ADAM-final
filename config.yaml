@@ -1,0 +1,73 @@
+pairs: [EUR_USD]
+data_source: oanda
+
+guards:
+  weekend_no_new_utc: "19:30"   # Friday
+  weekend_flat_utc: "20:45"     # Friday
+  max_basis_pips: 1.0
+
+profile:
+  atr_period: 14
+  bin_atr_div: 8
+  value_area_pct: 0.70
+  tpo_bracket_min: 30
+  unfreeze_closes: 6
+  unfreeze_outside_closes: 12
+  unfreeze_outside_atr: 1.0
+  poc_migration_bars: 12
+
+scalp:
+  enabled: true
+  allow_rejection: true
+  allow_acceptance: true
+  decision_tf_min: 5
+  window_bars: 100
+  accept_tf_min: 15
+  accept_closes: 2
+  reject_stop_extra_atr: 0.5
+  reject_t1_mode: poc
+  min_t1_r: 1.0
+  accept_stop_atr: 2.0
+  accept_t1_r: 1.5
+  accept_t2_r: 3.0
+  accept_limit_ttl_bars: 12
+  max_hold_bars: 48
+  spike_range_mult: 3.0
+
+swing:
+  enabled: true
+  allow_rejection: true
+  allow_acceptance: true
+  decision_tf_min: 15
+  window_bars: 500
+  accept_tf_min: 240
+  accept_closes: 2
+  reject_stop_extra_atr: 0.5
+  reject_t1_mode: r_mult
+  reject_t1_r: 1.5
+  min_t1_r: 1.0
+  accept_stop_atr: 2.0
+  accept_t1_r: 1.5
+  accept_t2_r: 3.0
+  accept_limit_ttl_bars: 16
+  max_hold_bars: 288
+  spike_range_mult: 3.0
+
+score:
+  threshold: 70
+  weights:
+    value: 30
+    poc: 20
+    agreement: 20
+    participation: 15
+    cost_room: 15
+
+risk:
+  scalp_pct: 0.25
+  swing_pct: 0.50
+  scale_at_70: 0.50
+  scale_at_90: 1.00
+  max_open_pct: 1.50
+  max_per_currency: 2
+  daily_loss_pct: 1.50
+  max_spread_pips: 1.5
