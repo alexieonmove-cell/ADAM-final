@@ -1,10 +1,12 @@
 .env
 .venv/
+.venv-mt5/
 .agents/
 skills-lock.json
 __pycache__/
 .pytest_cache/
 data/
 logs/
+state/
 *.jsonl
 *.pyc
