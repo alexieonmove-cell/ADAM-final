@@ -14,7 +14,7 @@
 | `Run C: Random-Level-Control (IS)` | `2024-12-13..2025-12-12` | 217 | 100.0% | 37.0% ± 1.6% | -0.185 ± 0.009 | 0.74 ± 0.03 | -7.70% ± 0.97% | 9.70% ± 1.68% | 5 seeded controls (`1000..1004`) matching Run A count, mode mix, R, and T1/T2 multiples |
 | `Standalone Scalp-Only (M15, IS)` | `2024-12-13..2025-12-12` | 146 | 43.1% | 32.2% | -0.289 | 0.65 | -5.16% | 5.89% | `--mode scalp` (`accept_tf_min=15`); `net=$-516.06`, `totalR=-42.17` |
 | `Run D: V7-Scalp-Accept-M30 (IS)` | `2024-12-13..2025-12-12` | 112 | 45.9% | 27.7% | -0.449 | 0.44 | -6.92% | 7.54% | `--mode scalp --scalp-accept-tf 30`; `net=$-692.32`, `totalR=-50.31` (worse than M15) |
-| `Final Locked OOS` | `2025-12-13..2026-12-12` | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ | Locked candidate: `EUR_USD` Swing-Only (`--mode swing`, `threshold=70`) |
+| `Final Locked OOS` | `2025-12-13..2026-12-12` | 59 | 75.6% | 35.6% | -0.252 | 0.54 | -6.24% | 7.57% | **FAIL** — `$0/lot`: `-$624.19`; `$7/lot`: `-0.307R`, `PF 0.49`, `-7.26%`, `-$726.41` |
 
 ---
 
@@ -104,4 +104,50 @@
 ---
 
 ### Final Locked OOS Results (`2025-12-13 .. 2026-12-12`)
-_Pending sealed OOS execution._
+
+**Verdict: FAIL — Phase 4 paused; EUR_USD 2025-12-13..2026-12-12 is now spent/unsealed.**
+
+#### Sealed OOS Variant Comparison (`EUR_USD`, `--mode swing`, `--allow-oos`)
+
+| Variant | Ideas | Risk Rejects | Placed | Filled (Fill%) | Trades | Win% | Mean R | Total R | PF | Net PnL | Return% | MaxDD% |
+|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `$0` Baseline | 226 | 148 | 78 | 59 (75.6%) | 59 | 35.6% | -0.252 | -14.87 | 0.54 | -$624.19 | -6.24% | 7.57% |
+| `$7` Baseline | 226 | 148 | 78 | 59 (75.6%) | 59 | 35.6% | -0.307 | -18.13 | 0.49 | -$726.41 | -7.26% | 8.10% |
+| `$0` Stress (`seed=42`, 0.3–0.8p, 1-bar) | 226 | 148 | 78 | 59 (75.6%) | 59 | 35.6% | -0.197 | -11.65 | 0.59 | -$549.09 | -5.49% | 6.74% |
+| `$7` Stress (`seed=42`, 0.3–0.8p, 1-bar) | 226 | 148 | 78 | 59 (75.6%) | 59 | 35.6% | -0.253 | -14.91 | 0.53 | -$656.23 | -6.56% | 7.31% |
+| `$0` Random Control (`5 seeds x 59`) | 59 | 0 | 59 | 59 (100.0%) | 59 | 36.9% ± 4.4% | -0.158 ± 0.123 | -9.30 *(mean)* | 0.78 ± 0.20 | -$281.97 *(mean)* | -2.82% ± 2.70% | 5.14% ± 1.45% |
+| `$7` Random Control (`5 seeds x 59`) | 59 | 0 | 59 | 59 (100.0%) | 59 | 36.9% ± 4.4% | -0.213 ± 0.123 | -12.56 *(mean)* | 0.70 ± 0.18 | -$395.33 *(mean)* | -3.95% ± 2.68% | 5.92% ± 1.78% |
+
+#### Sealed OOS Diagnostic Slices (`$0/lot` & `$7/lot` Baseline)
+
+- **Avg Win / Loss R:** `$0/lot`: `+1.063R / -0.979R` | `$7/lot`: `+1.008R / -1.034R`
+- **Risk Rejects (`148`, identical):** `SPREAD_TOO_WIDE`: `148`
+- **Limit Cancellations (`19`, identical):** `LIMIT_T1_RUNAWAY`: `17`, `LIMIT_TTL_EXPIRED`: `1`, `LIMIT_VA_UNFROZEN`: `1`
+- **Exit Reasons (`59` Baseline identical; Stress shifts 1 `SL` -> `TP_T1+TP_T2`):** `SL`: `37`, `TP_T1+SL`: `8`, `TP_T1+TP_T2`: `8`, `TP_T1+WEEKEND_FLAT`: `3`, `WEEKEND_FLAT`: `2`, `TP_T1+MAX_HOLD`: `1`
+
+**Rejection vs Acceptance:**
+
+| Cost Basis | Setup | Trades | Win% | Mean R | Total R | PF | Net PnL |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `$0/lot` | `rejection` | 57 | 36.8% | -0.226 | -12.87 | 0.56 | -$576.87 |
+| `$0/lot` | `acceptance` | 2 | 0.0% | -1.000 | -2.00 | 0.00 | -$47.32 |
+| `$7/lot` | `rejection` | 57 | 36.8% | -0.281 | -16.01 | 0.50 | -$676.29 |
+| `$7/lot` | `acceptance` | 2 | 0.0% | -1.059 | -2.12 | 0.00 | -$50.12 |
+
+**Score Buckets (`70-79`, `80-89`, `90-100`):**
+
+| Cost Basis | Score Bucket | Trades | Win% | Mean R | Total R | PF | Net PnL |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `$0/lot` | `70-79` | 27 | 44.4% | -0.136 | -3.68 | 0.74 | -$100.90 |
+| `$0/lot` | `80-89` | 17 | 41.2% | -0.036 | -0.61 | 0.89 | -$39.91 |
+| `$0/lot` | `90-100` | 15 | 13.3% | -0.705 | -10.58 | 0.19 | -$483.38 |
+| `$7/lot` | `70-79` | 27 | 44.4% | -0.199 | -5.36 | 0.66 | -$141.41 |
+| `$7/lot` | `80-89` | 17 | 41.2% | -0.090 | -1.53 | 0.80 | -$75.47 |
+| `$7/lot` | `90-100` | 15 | 13.3% | -0.750 | -11.24 | 0.17 | -$509.53 |
+
+#### Gate Evaluation
+
+- Gate 1 (`$0/lot` positive Mean R / Net Return and `PF >= 1.15`): **FAIL** (`Mean R = -0.252`, `Net = -$624.19`, `PF = 0.54`).
+- Gate 2 (Beats 5-seed Random-Level Control): **FAIL** (Control `$0/lot`: `-0.158R ± 0.123R`, `PF = 0.78 ± 0.20`, `-2.82% ± 2.70%`).
+- Gate 3 (Survives basis + 1-bar slippage stress with `PF > 1.05` at `$0/lot`): **FAIL** (`PF = 0.59`, `Mean R = -0.197`).
+- Gate 4 (`MaxDD <= 10%`): **PASS** (`7.57%` at `$0/lot`, `8.10%` at `$7/lot`).
