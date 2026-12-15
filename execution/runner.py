@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_right
 import copy
+import ctypes
 import json
 import logging
 import math
@@ -20,6 +22,7 @@ import requests
 
 from core import brain, lifecycle, risk
 from core.lifecycle import is_weekend_flat_utc
+from core.resample import aggregate_bars
 from core.types import (
     AccountState,
     BrainState,
@@ -37,7 +40,9 @@ from execution.mt5_worker import (
     ExecutionResult,
     Mt5Backend,
     Mt5Config,
+    Mt5ConnectionError,
     Mt5SafetyError,
+    Mt5SymbolError,
     Mt5Worker,
     build_idea_id,
     load_mt5_config,
@@ -50,7 +55,13 @@ from execution.oanda_client import (
     load_strategy_config,
     next_decision_close_utc,
 )
-from execution.oanda_download import OandaApiError, OandaConfig, load_oanda_config, validate_pair
+from execution.oanda_download import (
+    M1BidAskBar,
+    OandaApiError,
+    OandaConfig,
+    load_oanda_config,
+    validate_pair,
+)
 from execution.state_store import (
     ReconciliationReport,
     RuntimeState,
@@ -66,12 +77,33 @@ from execution.state_store import (
 
 LOGGER = logging.getLogger(__name__)
 
+MAJOR_12_PAIRS: tuple[str, ...] = (
+    "EUR_USD",
+    "GBP_USD",
+    "USD_JPY",
+    "USD_CHF",
+    "AUD_USD",
+    "USD_CAD",
+    "NZD_USD",
+    "EUR_GBP",
+    "EUR_JPY",
+    "GBP_JPY",
+    "EUR_AUD",
+    "AUD_JPY",
+)
+
 DEFAULT_STATE_PATH = Path("state/runtime_state.json")
 DEFAULT_JOURNAL_PATH = Path("logs/live_events.jsonl")
 DEFAULT_KILL_SWITCH_PATH = Path("state/KILL_SWITCH")
+DEFAULT_LOCK_PATH = Path("state/runner.lock")
 DEFAULT_LOCAL_DATA_DIR = Path("data/oanda")
 DEFAULT_SETTLE_SECONDS: float = 2.0
 DEFAULT_POLL_INTERVAL_SECONDS: float = 1.0
+DEFAULT_PAIR_DELAY_SECONDS: float = 3.0
+DEFAULT_SCALP_INTERVAL_SECONDS: float = 120.0
+DEFAULT_SWING_INTERVAL_SECONDS: float = 300.0
+DEFAULT_MODE_STAGGER_SECONDS: float = 15.0
+WAKE_JUMP_THRESHOLD_SECONDS: float = 30.0
 
 RunnerMode = Literal["swing", "scalp", "both"]
 _ZERO_OFFSET = timedelta(0)
@@ -87,6 +119,12 @@ VALID_EVENTS: frozenset[str] = frozenset(
         "ORDER_EXEC",
         "STALE_FEED",
         "WEEKEND_FLAT",
+        "WAKE_RECOVERY",
+        "ACCOUNT_MISMATCH_PAUSED",
+        "TRADING_DISABLED_PAUSED",
+        "NON_DEMO_PAUSED",
+        "IPC_DISCONNECTED",
+        "ALREADY_RUNNING",
         "KILL_SWITCH",
         "SHUTDOWN",
         "ERROR",
@@ -176,10 +214,11 @@ def _parse_pairs_list(raw_pairs: str | Sequence[str]) -> tuple[str, ...]:
     for item in items:
         if not item:
             raise ValueError("pairs list must not contain empty entries")
-        pair = validate_pair(item)
-        if pair not in seen:
-            seen.add(pair)
-            cleaned.append(pair)
+        expanded = MAJOR_12_PAIRS if item.lower() == "major12" else (validate_pair(item),)
+        for pair in expanded:
+            if pair not in seen:
+                seen.add(pair)
+                cleaned.append(pair)
 
     if not cleaned:
         raise ValueError("At least one valid pair must be specified")
@@ -257,11 +296,16 @@ class RunnerConfig:
     config_path: Path = DEFAULT_CONFIG_PATH
     pairs: tuple[str, ...] | None = None
     mode: RunnerMode = "swing"
-    state_path: Path = DEFAULT_STATE_PATH
+    state_path: Path | None = None
     journal_path: Path = DEFAULT_JOURNAL_PATH
     kill_switch_path: Path = DEFAULT_KILL_SWITCH_PATH
+    lock_path: Path = DEFAULT_LOCK_PATH
     local_data_dir: Path = DEFAULT_LOCAL_DATA_DIR
     settle_seconds: float = DEFAULT_SETTLE_SECONDS
+    pair_delay_seconds: float = DEFAULT_PAIR_DELAY_SECONDS
+    scalp_interval_seconds: float = DEFAULT_SCALP_INTERVAL_SECONDS
+    swing_interval_seconds: float = DEFAULT_SWING_INTERVAL_SECONDS
+    mode_stagger_seconds: float = DEFAULT_MODE_STAGGER_SECONDS
     dry_run: bool = False
     once: bool = False
     max_cycles: int | None = None
@@ -271,9 +315,10 @@ class RunnerConfig:
         object.__setattr__(
             self, "config_path", _coerce_path(self.config_path, "config_path")
         )
-        object.__setattr__(
-            self, "state_path", _coerce_path(self.state_path, "state_path")
-        )
+        if self.state_path is not None:
+            object.__setattr__(
+                self, "state_path", _coerce_path(self.state_path, "state_path")
+            )
         object.__setattr__(
             self, "journal_path", _coerce_path(self.journal_path, "journal_path")
         )
@@ -281,6 +326,9 @@ class RunnerConfig:
             self,
             "kill_switch_path",
             _coerce_path(self.kill_switch_path, "kill_switch_path"),
+        )
+        object.__setattr__(
+            self, "lock_path", _coerce_path(self.lock_path, "lock_path")
         )
         object.__setattr__(
             self, "local_data_dir", _coerce_path(self.local_data_dir, "local_data_dir")
@@ -291,11 +339,16 @@ class RunnerConfig:
             raise ValueError(
                 f"mode must be 'swing', 'scalp', or 'both', got {self.mode!r}"
             )
-        object.__setattr__(
-            self,
-            "settle_seconds",
-            _require_non_negative_finite(self.settle_seconds, "settle_seconds"),
-        )
+        for field_name, raw_val in (
+            ("settle_seconds", self.settle_seconds),
+            ("pair_delay_seconds", self.pair_delay_seconds),
+            ("scalp_interval_seconds", self.scalp_interval_seconds),
+            ("swing_interval_seconds", self.swing_interval_seconds),
+            ("mode_stagger_seconds", self.mode_stagger_seconds),
+        ):
+            object.__setattr__(
+                self, field_name, _require_non_negative_finite(raw_val, field_name)
+            )
         if self.max_cycles is not None:
             _require_positive_int(self.max_cycles, "max_cycles")
         for flag_name, flag_val in (
@@ -305,6 +358,147 @@ class RunnerConfig:
         ):
             if not isinstance(flag_val, bool):
                 raise TypeError(f"{flag_name} must be a bool, got {type(flag_val).__name__}")
+
+
+class RunnerAlreadyRunningError(RuntimeError):
+    """Raised when another active runner PID holds the single-instance lockfile."""
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt":
+        process_query_limited = 0x1000
+        still_active = 259
+        error_access_denied = 5
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.OpenProcess(process_query_limited, False, int(pid))
+        if not handle:
+            return kernel32.GetLastError() == error_access_denied
+        try:
+            exit_code = ctypes.c_ulong(0)
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == still_active
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _read_lock_pid(path: Path) -> int | None:
+    try:
+        raw = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+        if isinstance(data, Mapping):
+            pid_val = data.get("pid")
+            if isinstance(pid_val, int) and not isinstance(pid_val, bool):
+                return pid_val
+    except json.JSONDecodeError:
+        pass
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+class RunnerLock:
+    """Exclusive single-instance PID lockfile with stale dead-PID reclamation."""
+
+    def __init__(
+        self,
+        path: Path | str = DEFAULT_LOCK_PATH,
+        *,
+        clock_fn: Callable[[], datetime] = _utc_now,
+        pid_alive_fn: Callable[[int], bool] | None = None,
+    ) -> None:
+        self._path = _coerce_path(path, "lock_path")
+        self._clock_fn = clock_fn
+        self._pid_alive_fn = _is_pid_alive if pid_alive_fn is None else pid_alive_fn
+        self._pid = os.getpid()
+        self._acquired = False
+
+    @property
+    def path(self) -> Path:
+        """Return lockfile path."""
+        return self._path
+
+    @property
+    def acquired(self) -> bool:
+        """Return True if this instance currently holds the lock."""
+        return self._acquired
+
+    def acquire(self) -> None:
+        """Create lockfile exclusively, reclaiming only dead/corrupt stale locks."""
+        if self._acquired:
+            return
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        payload = (
+            json.dumps(
+                {
+                    "pid": self._pid,
+                    "started_at_utc": _require_utc(
+                        self._clock_fn(), "clock_fn()"
+                    ).isoformat(),
+                },
+                separators=(",", ":"),
+            )
+            + "\n"
+        ).encode("utf-8")
+
+        for _ in range(3):
+            try:
+                fd = os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                existing_pid = _read_lock_pid(self._path)
+                if (
+                    existing_pid is not None
+                    and existing_pid != self._pid
+                    and self._pid_alive_fn(existing_pid)
+                ):
+                    raise RunnerAlreadyRunningError(
+                        f"Runner lock {self._path} is already held by active PID {existing_pid}"
+                    )
+                try:
+                    self._path.unlink()
+                except FileNotFoundError:
+                    pass
+                continue
+            try:
+                os.write(fd, payload)
+            finally:
+                os.close(fd)
+            self._acquired = True
+            return
+
+        raise RunnerAlreadyRunningError(
+            f"Unable to acquire runner lockfile {self._path} after stale cleanup retries"
+        )
+
+    def release(self) -> None:
+        """Release lockfile if held by this PID."""
+        if not self._acquired:
+            return
+        try:
+            existing_pid = _read_lock_pid(self._path)
+            if existing_pid is None or existing_pid == self._pid:
+                self._path.unlink()
+        except FileNotFoundError:
+            pass
+        finally:
+            self._acquired = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -624,6 +818,7 @@ class LiveRunner:
         clock_fn: Callable[[], datetime] = _utc_now,
         sleep_fn: Callable[[float], None] = time.sleep,
         poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
+        pid_alive_fn: Callable[[int], bool] | None = None,
     ) -> None:
         self._runner_config = runner_config
         self._clock_fn = clock_fn
@@ -644,9 +839,12 @@ class LiveRunner:
             if strategy_config is None
             else strategy_config
         )
-        self._effective_config, self._pairs = build_effective_config(
+        self._effective_config, resolved_pairs = build_effective_config(
             raw_strategy_cfg, runner_config
         )
+        self._configured_pairs: tuple[str, ...] = resolved_pairs
+        self._pairs: tuple[str, ...] = resolved_pairs
+        self._skipped_pairs: tuple[str, ...] = ()
         self._config_hash = compute_config_hash(self._effective_config)
         self._active_modes: tuple[Mode, ...] = tuple(
             m for m in _MODE_ORDER if bool(self._effective_config[m]["enabled"])
@@ -699,15 +897,20 @@ class LiveRunner:
             self._owns_feed = False
 
         self._secrets = _collect_runtime_secrets(secrets)
-        self._state_store = (
-            StateStore(
+        self._resolved_state_path: Path | None = runner_config.state_path
+        if state_store is not None:
+            self._state_store: StateStore | None = state_store
+            if self._resolved_state_path is None:
+                self._resolved_state_path = getattr(state_store, "path", None)
+        elif runner_config.state_path is not None:
+            self._state_store = StateStore(
                 runner_config.state_path,
                 sleep_fn=sleep_fn,
                 clock_fn=lambda: clock_fn().timestamp(),
             )
-            if state_store is None
-            else state_store
-        )
+        else:
+            self._state_store = None
+
         self._event_logger = (
             EventLogger(
                 runner_config.journal_path,
@@ -717,14 +920,27 @@ class LiveRunner:
             if event_logger is None
             else event_logger
         )
+        self._lock = RunnerLock(
+            runner_config.lock_path,
+            clock_fn=clock_fn,
+            pid_alive_fn=pid_alive_fn,
+        )
 
         self._state: RuntimeState | None = None
         self._stop_requested = False
+        self._paused_on_mismatch = False
+        self._paused_reason: str | None = None
+        self._wake_recovered = False
 
     @property
     def runner_config(self) -> RunnerConfig:
         """Return runner CLI/runtime options."""
         return self._runner_config
+
+    @property
+    def state_path(self) -> Path | None:
+        """Return resolved RuntimeState JSON path (available once connected/configured)."""
+        return self._resolved_state_path
 
     @property
     def effective_config(self) -> dict[str, Any]:
@@ -879,15 +1095,96 @@ class LiveRunner:
             },
         )
 
+    def _ensure_state_store(self) -> StateStore:
+        if self._state_store is None:
+            login = getattr(self._mt5, "connected_login", None)
+            if login is None:
+                login = self._mt5.config.login
+            resolved = (
+                Path(f"state/runtime_state_{login}.json")
+                if login is not None
+                else DEFAULT_STATE_PATH
+            )
+            self._resolved_state_path = resolved
+            self._state_store = StateStore(
+                resolved,
+                sleep_fn=self._sleep_fn,
+                clock_fn=lambda: self._clock_fn().timestamp(),
+            )
+        return self._state_store
+
+    def _warmup_brain_states_for_pair(
+        self,
+        pair: str,
+        bars: Sequence[M1BidAskBar],
+        spec: SymbolSpec,
+        now_utc: datetime,
+    ) -> list[str]:
+        assert self._state is not None
+        closed_ba = sorted(
+            (b for b in bars if b.close_time_utc <= now_utc),
+            key=lambda b: b.open_time_utc,
+        )
+        if not closed_ba:
+            return []
+
+        bid_bars = [b.to_bid_bar() for b in closed_ba]
+        close_times = [b.close_time_utc for b in closed_ba]
+        spreads = [max(0.0, float(b.spread)) for b in closed_ba]
+        poc_mig = int(self._effective_config["profile"]["poc_migration_bars"])
+        warmup_limit = poc_mig + 2
+        warmed: list[str] = []
+
+        for mode in self._active_modes:
+            s_key = state_key(pair, mode)
+            if s_key in self._state.brain_states:
+                continue
+
+            mode_cfg = self._effective_config[mode]
+            tf_min = int(mode_cfg["decision_tf_min"])
+            window_bars = int(mode_cfg["window_bars"])
+            decision_bars = aggregate_bars(bid_bars, tf_min, now_utc)
+            latest_closed_close = _latest_decision_close_utc(now_utc, tf_min)
+            eligible = [
+                b for b in decision_bars if b.close_time_utc < latest_closed_close
+            ]
+            if len(eligible) < window_bars:
+                continue
+
+            warm_state = BrainState.initial()
+            for d_bar in eligible[-warmup_limit:]:
+                end_idx = bisect_right(close_times, d_bar.close_time_utc)
+                if end_idx <= 0:
+                    continue
+                snap = Snapshot(
+                    pair=pair,
+                    mode=mode,
+                    now_utc=d_bar.close_time_utc,
+                    m1_bars=tuple(bid_bars[:end_idx]),
+                    spread=spreads[end_idx - 1],
+                    tick_size=spec.tick_size,
+                    pip_size=spec.pip_size,
+                )
+                _, warm_state = brain.evaluate(
+                    snap, warm_state, self._effective_config
+                )
+
+            if warm_state.last_bar_utc is not None:
+                self._state.brain_states[s_key] = warm_state
+                warmed.append(s_key)
+
+        return warmed
+
     def startup(self, now_utc: datetime | None = None) -> RuntimeState:
-        """Connect MT5, reconcile broker positions/orders, persist state, and bootstrap OANDA."""
+        """Connect MT5, map pairs, reconcile broker, persist state, and bootstrap/warm up OANDA."""
         effective_now = _require_utc(
             self._clock_fn() if now_utc is None else now_utc,
             "now_utc",
         )
         self._mt5.connect()
+        store = self._ensure_state_store()
 
-        loaded_state = self._state_store.load(expected_config_hash=self._config_hash)
+        loaded_state = store.load(expected_config_hash=self._config_hash)
         config_hash_changed = bool(
             loaded_state.config_hash and loaded_state.config_hash != self._config_hash
         )
@@ -906,7 +1203,32 @@ class LiveRunner:
         account = self._fetch_and_roll_account(reconciled_state, effective_now)
         reconciled_state.config_hash = self._config_hash
         self._state = reconciled_state
-        self._state_store.save(self._state)
+
+        mapped_pairs: list[str] = []
+        skipped_pairs: list[str] = []
+        pair_specs: dict[str, SymbolSpec] = {}
+        for pair in self._configured_pairs:
+            try:
+                self._mt5.map_pair_to_symbol(pair)
+                pair_specs[pair] = self._mt5.get_symbol_spec(pair)
+                mapped_pairs.append(pair)
+            except (Mt5SymbolError, ValueError) as exc:
+                safe_err = redact_secrets(str(exc), self._secrets)
+                LOGGER.warning(
+                    "Skipping unmapped/untradable MT5 pair %s: %s",
+                    pair,
+                    safe_err,
+                )
+                skipped_pairs.append(pair)
+
+        if not mapped_pairs:
+            raise Mt5SymbolError(
+                f"No configured pairs mapped to tradable MT5 symbols: {self._configured_pairs!r}"
+            )
+        self._pairs = tuple(mapped_pairs)
+        self._skipped_pairs = tuple(skipped_pairs)
+
+        store.save(self._state)
 
         self._event_logger.log(
             "RECONCILE",
@@ -915,17 +1237,54 @@ class LiveRunner:
         )
 
         bootstrapped_bars: dict[str, int] = {}
-        for pair in self._pairs:
+        warmed_keys: list[str] = []
+        for idx, pair in enumerate(self._pairs):
+            if idx > 0 and self._runner_config.pair_delay_seconds > 0.0:
+                if not self._sleep_chunked(self._runner_config.pair_delay_seconds):
+                    break
             bars = self._feed.bootstrap(pair, now_utc=effective_now)
             bootstrapped_bars[pair] = len(bars)
+            warmed_keys.extend(
+                self._warmup_brain_states_for_pair(
+                    pair,
+                    bars,
+                    pair_specs[pair],
+                    effective_now,
+                )
+            )
 
+        store.save(self._state)
+
+        scalp_cfg = self._effective_config["scalp"]
+        swing_cfg = self._effective_config["swing"]
         self._event_logger.log(
             "STARTUP",
             ts_utc=effective_now,
             details={
                 "pairs": list(self._pairs),
+                "skipped_pairs": list(self._skipped_pairs),
                 "mode": self._runner_config.mode,
                 "active_modes": list(self._active_modes),
+                "timeframes": {
+                    "scalp": {
+                        "decision_tf_min": int(scalp_cfg["decision_tf_min"]),
+                        "accept_tf_min": int(scalp_cfg["accept_tf_min"]),
+                    },
+                    "swing": {
+                        "decision_tf_min": int(swing_cfg["decision_tf_min"]),
+                        "accept_tf_min": int(swing_cfg["accept_tf_min"]),
+                    },
+                },
+                "mt5_login": getattr(
+                    self._mt5, "connected_login", self._mt5.config.login
+                ),
+                "demo_only": not self._runner_config.allow_real,
+                "state_path": (
+                    str(self._resolved_state_path)
+                    if self._resolved_state_path is not None
+                    else None
+                ),
+                "lock_path": str(self._runner_config.lock_path),
                 "dry_run": self._runner_config.dry_run,
                 "allow_real": self._runner_config.allow_real,
                 "config_hash": self._config_hash,
@@ -934,6 +1293,7 @@ class LiveRunner:
                 "utc_day": self._state.utc_day,
                 "utc_day_start_equity": self._state.utc_day_start_equity,
                 "bootstrapped_bars": bootstrapped_bars,
+                "warmed_keys": warmed_keys,
             },
         )
         return self._state
@@ -1050,9 +1410,12 @@ class LiveRunner:
         plan: OrderPlan,
         snapshot: Snapshot,
         spec: SymbolSpec,
+        *,
+        oanda_now_utc: datetime | None = None,
     ) -> tuple[int, int, int]:
         assert self._state is not None
-        account = self._fetch_and_roll_account(self._state, bar_close_utc)
+        quote_now = bar_close_utc if oanda_now_utc is None else oanda_now_utc
+        account = self._fetch_and_roll_account(self._state, quote_now)
         open_trades = to_core_open_trades(self._state)
         pending_orders = to_core_pending_orders(self._state)
         mt5_quote = self._mt5.get_live_quote(pair)
@@ -1084,7 +1447,7 @@ class LiveRunner:
             )
             return (0, 1, 0)
 
-        oanda_mid = self._compute_oanda_mid(pair, bar_close_utc, snapshot)
+        oanda_mid = self._compute_oanda_mid(pair, quote_now, snapshot)
         if self._runner_config.dry_run:
             self._event_logger.log(
                 "ORDER_EXEC",
@@ -1204,10 +1567,129 @@ class LiveRunner:
             details=details,
         )
 
+    def _reconcile_and_roll(self, now_utc: datetime) -> None:
+        assert self._state is not None
+        broker_positions = self._mt5.get_managed_positions()
+        broker_orders = self._mt5.get_managed_orders()
+        reconciled_state, report = reconcile_with_broker(
+            self._state,
+            broker_positions,
+            broker_orders,
+            now_utc,
+            default_mode=self._default_mode,
+            magic_base=self._mt5.config.magic_base,
+            config=self._effective_config,
+        )
+        self._state = reconciled_state
+        if _report_has_activity(report):
+            self._event_logger.log(
+                "RECONCILE",
+                ts_utc=now_utc,
+                details=_reconcile_summary_details(report),
+            )
+        self._fetch_and_roll_account(self._state, now_utc)
+
+    def _poll_pair_with_freshness(
+        self, pair: str, now_utc: datetime
+    ) -> tuple[bool, SymbolSpec]:
+        poll_failed = False
+        try:
+            self._feed.poll(pair, now_utc=now_utc)
+        except (OandaApiError, requests.RequestException) as exc:
+            poll_failed = True
+            self._log_error("feed_poll", exc, ts_utc=now_utc, pair=pair)
+
+        market_closed = is_fx_market_closed_utc(now_utc)
+        feed_stale = poll_failed or self._feed.is_stale(pair, now_utc=now_utc)
+        if feed_stale and not market_closed:
+            self._event_logger.log(
+                "STALE_FEED",
+                pair=pair,
+                ts_utc=now_utc,
+                details={
+                    "poll_failed": poll_failed,
+                    "latest_bar_close_utc": self._feed.latest_bar_close_utc(pair),
+                },
+            )
+        spec = self._resolve_symbol_spec(pair, allow_default_fallback=feed_stale)
+        return (feed_stale, spec)
+
+    def _evaluate_pair_mode(
+        self,
+        pair: str,
+        mode: Mode,
+        eval_close_utc: datetime,
+        oanda_now_utc: datetime,
+        spec: SymbolSpec,
+        *,
+        feed_stale: bool,
+    ) -> tuple[bool, bool, int, int, int, int]:
+        """Evaluate one ``(pair, mode)`` at ``eval_close_utc``; returns (eval, skip, exec, rej, lc, dry)."""
+        assert self._state is not None
+        s_key = state_key(pair, mode)
+        prev_mark = self._state.last_evaluated_bar_close_utc.get(s_key)
+        if prev_mark is not None and _parse_iso_utc(prev_mark) >= eval_close_utc:
+            return (False, True, 0, 0, 0, 0)
+
+        prev_brain_state = self._state.brain_states.get(s_key, BrainState.initial())
+        bars_for_eval = self._feed.get_bars(pair, now_utc=eval_close_utc)
+        has_eval_bars = bool(bars_for_eval)
+        decision: Decision | None = None
+
+        if not feed_stale and has_eval_bars:
+            snapshot = self._feed.build_snapshot(
+                pair,
+                mode,
+                now_utc=eval_close_utc,
+                tick_size=spec.tick_size,
+                pip_size=spec.pip_size,
+            )
+            decision, next_brain_state = brain.evaluate(
+                snapshot, prev_brain_state, self._effective_config
+            )
+            self._state.brain_states[s_key] = next_brain_state
+            self._log_bar_eval(pair, mode, eval_close_utc, decision, next_brain_state)
+            lc_snapshot = snapshot
+        else:
+            next_brain_state = prev_brain_state
+            has_now_bars = bool(self._feed.get_bars(pair, now_utc=oanda_now_utc))
+            lc_snapshot = self._build_lifecycle_snapshot(
+                pair, mode, oanda_now_utc, spec, has_bars=has_now_bars
+            )
+
+        lifecycle_actions = self._handle_lifecycle_exits(
+            pair, mode, oanda_now_utc, lc_snapshot, next_brain_state
+        )
+
+        orders_executed = 0
+        risk_rejects = 0
+        dry_run_intents = 0
+        if isinstance(decision, OrderPlan):
+            orders_executed, risk_rejects, dry_run_intents = self._handle_order_plan(
+                pair,
+                mode,
+                eval_close_utc,
+                decision,
+                lc_snapshot,
+                spec,
+                oanda_now_utc=oanda_now_utc,
+            )
+
+        self._state.last_evaluated_bar_close_utc[s_key] = eval_close_utc.isoformat()
+        return (
+            True,
+            False,
+            orders_executed,
+            risk_rejects,
+            lifecycle_actions,
+            dry_run_intents,
+        )
+
     def step(self, bar_close_utc: datetime) -> StepResult:
         """Execute one deterministic bar-close evaluation and execution cycle."""
         if self._state is None:
             raise RuntimeError("LiveRunner.startup() must be called before step()")
+        store = self._ensure_state_store()
         clean_close = _require_utc(bar_close_utc, "bar_close_utc")
 
         if self._check_kill_switch(clean_close):
@@ -1217,25 +1699,7 @@ class LiveRunner:
                 kill_switch_triggered=True,
             )
 
-        broker_positions = self._mt5.get_managed_positions()
-        broker_orders = self._mt5.get_managed_orders()
-        reconciled_state, report = reconcile_with_broker(
-            self._state,
-            broker_positions,
-            broker_orders,
-            clean_close,
-            default_mode=self._default_mode,
-            magic_base=self._mt5.config.magic_base,
-            config=self._effective_config,
-        )
-        self._state = reconciled_state
-        if _report_has_activity(report):
-            self._event_logger.log(
-                "RECONCILE",
-                ts_utc=clean_close,
-                details=_reconcile_summary_details(report),
-            )
-        self._fetch_and_roll_account(self._state, clean_close)
+        self._reconcile_and_roll(clean_close)
 
         evaluated_keys: list[str] = []
         skipped_keys: list[str] = []
@@ -1246,84 +1710,174 @@ class LiveRunner:
         dry_run_intents = 0
 
         for pair in self._pairs:
-            poll_failed = False
-            try:
-                self._feed.poll(pair, now_utc=clean_close)
-            except (OandaApiError, requests.RequestException) as exc:
-                poll_failed = True
-                self._log_error("feed_poll", exc, ts_utc=clean_close, pair=pair)
-
-            market_closed = is_fx_market_closed_utc(clean_close)
-            feed_stale = poll_failed or self._feed.is_stale(pair, now_utc=clean_close)
-            if feed_stale and not market_closed:
+            feed_stale, spec = self._poll_pair_with_freshness(pair, clean_close)
+            if feed_stale and not is_fx_market_closed_utc(clean_close):
                 stale_pairs.append(pair)
-                self._event_logger.log(
-                    "STALE_FEED",
-                    pair=pair,
-                    ts_utc=clean_close,
-                    details={
-                        "poll_failed": poll_failed,
-                        "latest_bar_close_utc": self._feed.latest_bar_close_utc(pair),
-                    },
-                )
-
-            spec = self._resolve_symbol_spec(pair, allow_default_fallback=feed_stale)
 
             for mode in self._active_modes:
                 tf_min = int(self._effective_config[mode]["decision_tf_min"])
                 if not _is_bar_close_aligned(clean_close, tf_min):
                     continue
-
-                s_key = state_key(pair, mode)
-                prev_mark = self._state.last_evaluated_bar_close_utc.get(s_key)
-                if prev_mark is not None and _parse_iso_utc(prev_mark) >= clean_close:
-                    skipped_keys.append(s_key)
-                    continue
-
-                prev_brain_state = self._state.brain_states.get(
-                    s_key, BrainState.initial()
+                did_eval, did_skip, ex, rj, lc, dry = self._evaluate_pair_mode(
+                    pair, mode, clean_close, clean_close, spec, feed_stale=feed_stale
                 )
-                has_bars = bool(self._feed.get_bars(pair, now_utc=clean_close))
-                decision: Decision | None = None
+                if did_eval:
+                    evaluated_keys.append(state_key(pair, mode))
+                if did_skip:
+                    skipped_keys.append(state_key(pair, mode))
+                orders_executed += ex
+                risk_rejects += rj
+                lifecycle_actions += lc
+                dry_run_intents += dry
 
-                if not feed_stale and has_bars:
-                    snapshot = self._feed.build_snapshot(
-                        pair,
-                        mode,
-                        now_utc=clean_close,
-                        tick_size=spec.tick_size,
-                        pip_size=spec.pip_size,
-                    )
-                    decision, next_brain_state = brain.evaluate(
-                        snapshot, prev_brain_state, self._effective_config
-                    )
-                    self._state.brain_states[s_key] = next_brain_state
-                    self._log_bar_eval(pair, mode, clean_close, decision, next_brain_state)
-                    lc_snapshot = snapshot
-                else:
-                    next_brain_state = prev_brain_state
-                    lc_snapshot = self._build_lifecycle_snapshot(
-                        pair, mode, clean_close, spec, has_bars=has_bars
-                    )
-
-                lifecycle_actions += self._handle_lifecycle_exits(
-                    pair, mode, clean_close, lc_snapshot, next_brain_state
-                )
-
-                if isinstance(decision, OrderPlan):
-                    executed, rejected, dry = self._handle_order_plan(
-                        pair, mode, clean_close, decision, lc_snapshot, spec
-                    )
-                    orders_executed += executed
-                    risk_rejects += rejected
-                    dry_run_intents += dry
-
-                self._state.last_evaluated_bar_close_utc[s_key] = clean_close.isoformat()
-                evaluated_keys.append(s_key)
-
-        self._state_store.save(self._state)
+        store.save(self._state)
         return StepResult(
             bar_close_utc=clean_close,
+            stopped=False,
+            kill_switch_triggered=False,
+            evaluated_keys=tuple(evaluated_keys),
+            skipped_idempotent_keys=tuple(skipped_keys),
+            stale_pairs=tuple(stale_pairs),
+            orders_executed=orders_executed,
+            risk_rejects=risk_rejects,
+            lifecycle_actions=lifecycle_actions,
+            dry_run_intents=dry_run_intents,
+        )
+
+    def _check_app_guard_for_sweep(self, sweep_now_utc: datetime) -> bool:
+        check_fn = getattr(self._mt5, "check_app_guard", None)
+        if check_fn is None:
+            self._mt5.ensure_connected()
+            return True
+
+        ok, code, msg = check_fn(attach_only=self._paused_on_mismatch)
+        if ok:
+            self._paused_on_mismatch = False
+            self._paused_reason = None
+            return True
+
+        safe_msg = redact_secrets(msg, self._secrets)
+        self._paused_reason = code
+        self._paused_on_mismatch = code in ("ACCOUNT_MISMATCH_PAUSED", "NON_DEMO_PAUSED")
+        if code in VALID_EVENTS and code != "IPC_DISCONNECTED":
+            self._event_logger.log(
+                code,
+                ts_utc=sweep_now_utc,
+                details={
+                    "reason": code,
+                    "message": safe_msg,
+                    "expected_login": self._mt5.config.login,
+                    "connected_login": getattr(self._mt5, "connected_login", None),
+                },
+            )
+        else:
+            self._event_logger.log(
+                "ERROR",
+                ts_utc=sweep_now_utc,
+                details={
+                    "stage": "app_guard",
+                    "error": code or "APP_GUARD_PAUSED",
+                    "message": safe_msg,
+                },
+            )
+        return False
+
+    def run_mode_sweep(self, mode: Mode, now_utc: datetime | None = None) -> StepResult:
+        """Execute one paced sequential sweep across all mapped pairs for a single ``mode``."""
+        if self._state is None:
+            raise RuntimeError("LiveRunner.startup() must be called before run_mode_sweep()")
+        store = self._ensure_state_store()
+        sweep_now = _require_utc(
+            self._clock_fn() if now_utc is None else now_utc,
+            "now_utc",
+        )
+        tf_min = int(self._effective_config[mode]["decision_tf_min"])
+        eval_close = _latest_decision_close_utc(sweep_now, tf_min)
+
+        if self._check_kill_switch(sweep_now):
+            return StepResult(
+                bar_close_utc=eval_close,
+                stopped=True,
+                kill_switch_triggered=True,
+            )
+
+        if not self._check_app_guard_for_sweep(sweep_now):
+            return StepResult(
+                bar_close_utc=eval_close,
+                stopped=False,
+                kill_switch_triggered=False,
+            )
+
+        self._reconcile_and_roll(sweep_now)
+
+        evaluated_keys: list[str] = []
+        skipped_keys: list[str] = []
+        stale_pairs: list[str] = []
+        orders_executed = 0
+        risk_rejects = 0
+        lifecycle_actions = 0
+        dry_run_intents = 0
+
+        for idx, pair in enumerate(self._pairs):
+            pair_now = _require_utc(self._clock_fn(), "clock_fn()")
+            if self._check_kill_switch(pair_now):
+                store.save(self._state)
+                return StepResult(
+                    bar_close_utc=eval_close,
+                    stopped=True,
+                    kill_switch_triggered=True,
+                    evaluated_keys=tuple(evaluated_keys),
+                    skipped_idempotent_keys=tuple(skipped_keys),
+                    stale_pairs=tuple(stale_pairs),
+                    orders_executed=orders_executed,
+                    risk_rejects=risk_rejects,
+                    lifecycle_actions=lifecycle_actions,
+                    dry_run_intents=dry_run_intents,
+                )
+
+            feed_stale, spec = self._poll_pair_with_freshness(pair, pair_now)
+            if feed_stale and not is_fx_market_closed_utc(pair_now):
+                stale_pairs.append(pair)
+
+            did_eval, did_skip, ex, rj, lc, dry = self._evaluate_pair_mode(
+                pair,
+                mode,
+                eval_close,
+                pair_now,
+                spec,
+                feed_stale=feed_stale,
+            )
+            if did_eval:
+                evaluated_keys.append(state_key(pair, mode))
+            if did_skip:
+                skipped_keys.append(state_key(pair, mode))
+            orders_executed += ex
+            risk_rejects += rj
+            lifecycle_actions += lc
+            dry_run_intents += dry
+
+            if (
+                idx + 1 < len(self._pairs)
+                and self._runner_config.pair_delay_seconds > 0.0
+            ):
+                if not self._sleep_chunked(self._runner_config.pair_delay_seconds):
+                    store.save(self._state)
+                    return StepResult(
+                        bar_close_utc=eval_close,
+                        stopped=True,
+                        kill_switch_triggered=True,
+                        evaluated_keys=tuple(evaluated_keys),
+                        skipped_idempotent_keys=tuple(skipped_keys),
+                        stale_pairs=tuple(stale_pairs),
+                        orders_executed=orders_executed,
+                        risk_rejects=risk_rejects,
+                        lifecycle_actions=lifecycle_actions,
+                        dry_run_intents=dry_run_intents,
+                    )
+
+        store.save(self._state)
+        return StepResult(
+            bar_close_utc=eval_close,
             stopped=False,
             kill_switch_triggered=False,
             evaluated_keys=tuple(evaluated_keys),
@@ -1349,6 +1903,46 @@ class LiveRunner:
         ]
         return max(_latest_decision_close_utc(now_utc, tf) for tf in active_tfs)
 
+    def _recover_from_wake(self, wake_now_utc: datetime) -> None:
+        self._event_logger.log(
+            "WAKE_RECOVERY",
+            ts_utc=wake_now_utc,
+            details={"pairs": list(self._pairs)},
+        )
+        reconnect_fn = getattr(self._mt5, "reconnect", None)
+        if reconnect_fn is not None:
+            reconnect_fn()
+        else:
+            self._mt5.disconnect()
+            self._mt5.connect()
+
+        if self._check_app_guard_for_sweep(wake_now_utc) and self._state is not None:
+            self._reconcile_and_roll(wake_now_utc)
+            self._ensure_state_store().save(self._state)
+
+        for pair in self._pairs:
+            try:
+                self._feed.poll(pair, now_utc=wake_now_utc)
+            except (OandaApiError, requests.RequestException) as exc:
+                self._log_error("wake_poll", exc, ts_utc=wake_now_utc, pair=pair)
+        self._wake_recovered = True
+
+    def _sleep_chunked(self, duration_seconds: float) -> bool:
+        remaining = float(duration_seconds)
+        while remaining > 0.0:
+            now_before = _require_utc(self._clock_fn(), "clock_fn()")
+            if self._check_kill_switch(now_before):
+                return False
+            chunk = min(self._poll_interval_seconds, remaining)
+            self._sleep_fn(chunk)
+            now_after = _require_utc(self._clock_fn(), "clock_fn()")
+            elapsed = (now_after - now_before).total_seconds()
+            if elapsed - chunk > WAKE_JUMP_THRESHOLD_SECONDS:
+                self._recover_from_wake(now_after)
+                return True
+            remaining -= chunk
+        return True
+
     def _wait_until_or_kill(self, wake_target_utc: datetime) -> bool:
         while True:
             now = _require_utc(self._clock_fn(), "clock_fn()")
@@ -1359,7 +1953,13 @@ class LiveRunner:
                 return True
 
             remaining = (wake_target_utc - now).total_seconds()
-            self._sleep_fn(min(self._poll_interval_seconds, remaining))
+            chunk = min(self._poll_interval_seconds, remaining)
+            self._sleep_fn(chunk)
+            now_after = _require_utc(self._clock_fn(), "clock_fn()")
+            elapsed = (now_after - now).total_seconds()
+            if elapsed - chunk > WAKE_JUMP_THRESHOLD_SECONDS:
+                self._recover_from_wake(now_after)
+                return True
 
     @staticmethod
     def _is_fatal_safety_error(exc: Exception) -> bool:
@@ -1368,8 +1968,34 @@ class LiveRunner:
         msg = str(exc).lower()
         return "demo account required" in msg or "login mismatch" in msg
 
+    def _interval_for_mode(self, mode: Mode) -> float:
+        return (
+            self._runner_config.scalp_interval_seconds
+            if mode == "scalp"
+            else self._runner_config.swing_interval_seconds
+        )
+
     def run_forever(self) -> RunSummary:
-        """Run startup and loop bar-close cycles until kill-switch, cap, or interrupt."""
+        """Acquire instance lock, run startup, and execute paced sweeps until stop/interrupt."""
+        try:
+            self._lock.acquire()
+        except RunnerAlreadyRunningError as exc:
+            now = _require_utc(self._clock_fn(), "clock_fn()")
+            safe_msg = redact_secrets(str(exc), self._secrets)
+            self._event_logger.log(
+                "ALREADY_RUNNING",
+                ts_utc=now,
+                details={
+                    "lock_path": str(self._runner_config.lock_path),
+                    "message": safe_msg,
+                },
+            )
+            return RunSummary(
+                cycles_executed=0,
+                shutdown_reason="already_running",
+                kill_switch_triggered=False,
+            )
+
         cycles_executed = 0
         shutdown_reason = "completed"
 
@@ -1382,13 +2008,34 @@ class LiveRunner:
                 if self._check_kill_switch(now):
                     shutdown_reason = "kill_switch"
                 else:
-                    bar_close = self._latest_aligned_close_utc(now)
-                    step_res = self.step(bar_close)
-                    cycles_executed += 1
-                    shutdown_reason = (
-                        "kill_switch" if step_res.kill_switch_triggered else "once"
-                    )
+                    for idx, mode in enumerate(self._active_modes):
+                        if (
+                            idx > 0
+                            and self._runner_config.mode_stagger_seconds > 0.0
+                        ):
+                            if not self._sleep_chunked(
+                                self._runner_config.mode_stagger_seconds
+                            ):
+                                shutdown_reason = "kill_switch"
+                                break
+                        sweep_now = _require_utc(self._clock_fn(), "clock_fn()")
+                        step_res = self.run_mode_sweep(mode, sweep_now)
+                        cycles_executed += 1
+                        if step_res.kill_switch_triggered:
+                            shutdown_reason = "kill_switch"
+                            break
+                    else:
+                        shutdown_reason = "once"
             else:
+                init_now = _require_utc(self._clock_fn(), "clock_fn()")
+                next_due: dict[Mode, datetime] = {
+                    m: init_now for m in self._active_modes
+                }
+                last_sweep_end_utc: datetime | None = None
+                stagger_delta = timedelta(
+                    seconds=self._runner_config.mode_stagger_seconds
+                )
+
                 while True:
                     if (
                         self._runner_config.max_cycles is not None
@@ -1402,18 +2049,42 @@ class LiveRunner:
                         shutdown_reason = "kill_switch"
                         break
 
-                    target_close = self._next_aligned_close_utc(now)
-                    wake_target = target_close + timedelta(
-                        seconds=self._runner_config.settle_seconds
+                    min_next_start = (
+                        last_sweep_end_utc + stagger_delta
+                        if last_sweep_end_utc is not None
+                        and self._runner_config.mode_stagger_seconds > 0.0
+                        else now
                     )
+                    effective_due: dict[Mode, datetime] = {
+                        m: (due if due >= min_next_start else min_next_start)
+                        for m, due in next_due.items()
+                    }
+                    chosen_mode = min(
+                        self._active_modes,
+                        key=lambda m: (effective_due[m], _MODE_ORDER.index(m)),
+                    )
+                    wake_target = effective_due[chosen_mode]
 
                     if not self._wait_until_or_kill(wake_target):
                         shutdown_reason = "kill_switch"
                         break
 
+                    if self._wake_recovered:
+                        self._wake_recovered = False
+                        wake_now = _require_utc(self._clock_fn(), "clock_fn()")
+                        next_due = {m: wake_now for m in self._active_modes}
+                        last_sweep_end_utc = None
+                        continue
+
+                    sweep_start = _require_utc(self._clock_fn(), "clock_fn()")
                     try:
-                        step_res = self.step(target_close)
+                        step_res = self.run_mode_sweep(chosen_mode, sweep_start)
                         cycles_executed += 1
+                        sweep_end = _require_utc(self._clock_fn(), "clock_fn()")
+                        last_sweep_end_utc = sweep_end
+                        next_due[chosen_mode] = sweep_end + timedelta(
+                            seconds=self._interval_for_mode(chosen_mode)
+                        )
                         if step_res.kill_switch_triggered:
                             shutdown_reason = "kill_switch"
                             break
@@ -1422,7 +2093,11 @@ class LiveRunner:
                     except Exception as exc:
                         cycles_executed += 1
                         err_ts = _require_utc(self._clock_fn(), "clock_fn()")
-                        self._log_error("step", exc, ts_utc=err_ts)
+                        last_sweep_end_utc = err_ts
+                        next_due[chosen_mode] = err_ts + timedelta(
+                            seconds=self._interval_for_mode(chosen_mode)
+                        )
+                        self._log_error("step", exc, ts_utc=err_ts, mode=chosen_mode)
                         if self._is_fatal_safety_error(exc):
                             shutdown_reason = "fatal_safety_error"
                             raise
@@ -1449,6 +2124,7 @@ class LiveRunner:
             self._mt5.disconnect()
             if self._owns_feed:
                 self._feed.close()
+            self._lock.release()
 
         return RunSummary(
             cycles_executed=cycles_executed,
@@ -1470,7 +2146,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--pairs",
         default=None,
-        help="Optional comma-separated pair list (e.g. EUR_USD,GBP_USD).",
+        help="Optional pair preset ('major12') or comma-separated list (e.g. EUR_USD,GBP_USD).",
     )
     parser.add_argument(
         "--mode",
@@ -1480,8 +2156,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--state-path",
-        default=str(DEFAULT_STATE_PATH),
-        help="Path to atomic RuntimeState JSON file (default: state/runtime_state.json).",
+        default=None,
+        help="Optional path to RuntimeState JSON (default: state/runtime_state_<login>.json).",
     )
     parser.add_argument(
         "--journal-path",
@@ -1494,6 +2170,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Path to KILL_SWITCH guard file (default: state/KILL_SWITCH).",
     )
     parser.add_argument(
+        "--lock-path",
+        default=str(DEFAULT_LOCK_PATH),
+        help="Path to single-instance PID lockfile (default: state/runner.lock).",
+    )
+    parser.add_argument(
         "--local-data-dir",
         default=str(DEFAULT_LOCAL_DATA_DIR),
         help="Local OANDA M1 cache root for bootstrap seeding (default: data/oanda).",
@@ -1503,6 +2184,30 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=float,
         default=DEFAULT_SETTLE_SECONDS,
         help="Seconds to wait after UTC bar close before polling OANDA (default: 2.0).",
+    )
+    parser.add_argument(
+        "--pair-delay-seconds",
+        type=float,
+        default=DEFAULT_PAIR_DELAY_SECONDS,
+        help="Seconds to rest between sequential pairs during bootstrap and sweeps (default: 3.0).",
+    )
+    parser.add_argument(
+        "--scalp-interval-seconds",
+        type=float,
+        default=DEFAULT_SCALP_INTERVAL_SECONDS,
+        help="Seconds between Scalp (M5/M15) sweeps (default: 120.0).",
+    )
+    parser.add_argument(
+        "--swing-interval-seconds",
+        type=float,
+        default=DEFAULT_SWING_INTERVAL_SECONDS,
+        help="Seconds between Swing (M15/H4) sweeps (default: 300.0).",
+    )
+    parser.add_argument(
+        "--mode-stagger-seconds",
+        type=float,
+        default=DEFAULT_MODE_STAGGER_SECONDS,
+        help="Minimum gap in seconds between Scalp and Swing sweeps (default: 15.0).",
     )
     parser.add_argument(
         "--dry-run",
@@ -1539,11 +2244,16 @@ def parse_args(argv: Sequence[str] | None = None) -> RunnerConfig:
         config_path=Path(ns.config),
         pairs=pairs,
         mode=ns.mode,
-        state_path=Path(ns.state_path),
+        state_path=Path(ns.state_path) if ns.state_path is not None else None,
         journal_path=Path(ns.journal_path),
         kill_switch_path=Path(ns.kill_switch_path),
+        lock_path=Path(ns.lock_path),
         local_data_dir=Path(ns.local_data_dir),
         settle_seconds=ns.settle_seconds,
+        pair_delay_seconds=ns.pair_delay_seconds,
+        scalp_interval_seconds=ns.scalp_interval_seconds,
+        swing_interval_seconds=ns.swing_interval_seconds,
+        mode_stagger_seconds=ns.mode_stagger_seconds,
         dry_run=bool(ns.dry_run),
         once=bool(ns.once),
         max_cycles=ns.max_cycles,
@@ -1581,14 +2291,23 @@ __all__ = [
     "DEFAULT_JOURNAL_PATH",
     "DEFAULT_KILL_SWITCH_PATH",
     "DEFAULT_LOCAL_DATA_DIR",
+    "DEFAULT_LOCK_PATH",
+    "DEFAULT_MODE_STAGGER_SECONDS",
+    "DEFAULT_PAIR_DELAY_SECONDS",
     "DEFAULT_POLL_INTERVAL_SECONDS",
+    "DEFAULT_SCALP_INTERVAL_SECONDS",
     "DEFAULT_SETTLE_SECONDS",
     "DEFAULT_STATE_PATH",
+    "DEFAULT_SWING_INTERVAL_SECONDS",
+    "MAJOR_12_PAIRS",
     "VALID_EVENTS",
+    "WAKE_JUMP_THRESHOLD_SECONDS",
     "EventLogger",
     "LiveRunner",
     "RunSummary",
+    "RunnerAlreadyRunningError",
     "RunnerConfig",
+    "RunnerLock",
     "RunnerMode",
     "StepResult",
     "build_arg_parser",

@@ -1528,3 +1528,63 @@ def test_default_mt5_backend_adapter_lazy_import(monkeypatch: pytest.MonkeyPatch
     assert ("positions_get", (), {"symbol": "EURUSD"}) in calls
     assert ("orders_get", (), {}) in calls
     assert ("orders_get", (), {"symbol": "EURUSD"}) in calls
+
+
+def test_check_app_guard_and_reconnect_and_connected_login() -> None:
+    """check_app_guard detects mismatch/non-demo/AutoTrading-off without overwriting UI account."""
+    backend = FakeMt5Backend()
+    cfg = Mt5Config(
+        login=50123456,
+        password=DUMMY_PASSWORD,
+        server="MetaQuotes-Demo",
+        allow_real_account=False,
+    )
+    worker = Mt5Worker(cfg, backend=backend, retry_delay_sec=0.0)
+    worker.connect()
+    assert worker.connected_login == 50123456
+
+    ok, code, _ = worker.check_app_guard()
+    assert ok is True
+    assert code is None
+
+    # 1. Algo Trading toggled off in MT5 terminal -> TRADING_DISABLED_PAUSED
+    backend.terminal.trade_allowed = False
+    ok, code, _ = worker.check_app_guard()
+    assert ok is False
+    assert code == "TRADING_DISABLED_PAUSED"
+    backend.terminal.trade_allowed = True
+
+    # 2. User switches account in MT5 UI to a different login -> ACCOUNT_MISMATCH_PAUSED
+    backend.account.login = 99999999
+    ok, code, _ = worker.check_app_guard()
+    assert ok is False
+    assert code == "ACCOUNT_MISMATCH_PAUSED"
+
+    # Passive probe while paused MUST NOT pass login/password to initialize()
+    init_before = len(backend.init_calls)
+    ok2, code2, _ = worker.check_app_guard(attach_only=True)
+    assert ok2 is False
+    assert code2 == "ACCOUNT_MISMATCH_PAUSED"
+    assert len(backend.init_calls) == init_before + 1
+    assert "login" not in backend.init_calls[-1][1]
+    assert "password" not in backend.init_calls[-1][1]
+
+    # User switches MT5 UI back to demo login -> guard clears cleanly
+    backend.account.login = 50123456
+    ok3, code3, _ = worker.check_app_guard(attach_only=True)
+    assert ok3 is True
+    assert code3 is None
+
+    # 3. Non-demo account without allow_real_account -> NON_DEMO_PAUSED
+    backend.account.trade_mode = ACCOUNT_TRADE_MODE_REAL
+    ok4, code4, _ = worker.check_app_guard()
+    assert ok4 is False
+    assert code4 == "NON_DEMO_PAUSED"
+    backend.account.trade_mode = ACCOUNT_TRADE_MODE_DEMO
+
+    # 4. reconnect() forces shutdown + connect
+    shutdowns_before = backend.shutdown_calls
+    worker.reconnect()
+    assert backend.shutdown_calls == shutdowns_before + 1
+    assert worker.connected_login == 50123456
+

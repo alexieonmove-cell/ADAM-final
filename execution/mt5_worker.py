@@ -976,6 +976,120 @@ class Mt5Worker:
         """Alias for ``disconnect()`` matching MT5 lifecycle naming."""
         self.disconnect()
 
+    @property
+    def connected_login(self) -> int | None:
+        """Return active MT5 account login, falling back to configured login."""
+        if self._backend is not None:
+            acct = self._backend.account_info()
+            login_val = getattr(acct, "login", None) if acct is not None else None
+            if isinstance(login_val, int) and not isinstance(login_val, bool):
+                return login_val
+        return self._config.login
+
+    def reconnect(self) -> None:
+        """Force a clean MT5 terminal shutdown and reconnect."""
+        self.disconnect()
+        self.connect()
+
+    def check_app_guard(
+        self,
+        *,
+        attach_only: bool = False,
+    ) -> tuple[bool, str | None, str]:
+        """Verify MT5 IPC, demo lock, account login match, and AutoTrading flags.
+
+        When ``attach_only`` is True (used while paused on account mismatch),
+        re-attaches via ``initialize()`` without passing login/password so the
+        runner never overwrites an account switched manually inside the MT5 UI.
+        """
+        backend = self._get_backend()
+        term = backend.terminal_info() if self._connected else None
+        acct = backend.account_info() if self._connected else None
+
+        if (
+            not self._connected
+            or term is None
+            or acct is None
+            or getattr(term, "connected", True) is False
+        ):
+            if attach_only:
+                try:
+                    ok = (
+                        backend.initialize(self._config.path)
+                        if self._config.path
+                        else backend.initialize()
+                    )
+                except Exception as exc:
+                    self._connected = False
+                    return (False, "IPC_DISCONNECTED", type(exc).__name__)
+                if not ok:
+                    self._connected = False
+                    return (
+                        False,
+                        "IPC_DISCONNECTED",
+                        f"MT5 terminal IPC unavailable (last_error={backend.last_error()!r})",
+                    )
+                term = backend.terminal_info()
+                acct = backend.account_info()
+                if term is None or acct is None or getattr(term, "connected", True) is False:
+                    self._connected = False
+                    return (
+                        False,
+                        "IPC_DISCONNECTED",
+                        "MT5 terminal/account info unavailable after IPC attach",
+                    )
+            else:
+                try:
+                    self.connect()
+                except Mt5SafetyError as exc:
+                    msg = str(exc)
+                    code = (
+                        "ACCOUNT_MISMATCH_PAUSED"
+                        if "login mismatch" in msg.lower()
+                        else "NON_DEMO_PAUSED"
+                    )
+                    return (False, code, msg)
+                except Mt5ConnectionError as exc:
+                    return (False, "IPC_DISCONNECTED", str(exc))
+                term = backend.terminal_info()
+                acct = backend.account_info()
+                if term is None or acct is None or getattr(term, "connected", True) is False:
+                    self._connected = False
+                    return (False, "IPC_DISCONNECTED", "MT5 terminal IPC unavailable")
+
+        trade_mode = getattr(acct, "trade_mode", None)
+        if trade_mode != ACCOUNT_TRADE_MODE_DEMO and not self._config.allow_real_account:
+            self._connected = False
+            return (
+                False,
+                "NON_DEMO_PAUSED",
+                f"Refusing non-demo MT5 account (trade_mode={trade_mode!r}); demo account required",
+            )
+
+        expected_login = self._config.login
+        acct_login = getattr(acct, "login", None)
+        if expected_login is not None and acct_login != expected_login:
+            self._connected = False
+            return (
+                False,
+                "ACCOUNT_MISMATCH_PAUSED",
+                f"MT5 UI account mismatch: expected {expected_login}, active login is {acct_login!r}",
+            )
+
+        term_allowed = bool(getattr(term, "trade_allowed", False))
+        acct_allowed = bool(getattr(acct, "trade_allowed", False))
+        if not term_allowed or not acct_allowed:
+            self._connected = True
+            return (
+                False,
+                "TRADING_DISABLED_PAUSED",
+                f"MT5 trading disabled (terminal.trade_allowed={term_allowed}, "
+                f"account.trade_allowed={acct_allowed})",
+            )
+
+        self._connected = True
+        return (True, None, "OK")
+
     def assert_trading_allowed(self) -> None:
         """Ensure terminal AutoTrading and account trading are both enabled."""
         self.ensure_connected()

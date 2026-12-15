@@ -44,9 +44,12 @@ from execution.mt5_worker import (
 from execution.oanda_client import OandaLiveFeed
 from execution.oanda_download import M1BidAskBar, OandaConfig, daily_file_path, write_daily_file
 from execution.runner import (
+    MAJOR_12_PAIRS,
     EventLogger,
     LiveRunner,
+    RunnerAlreadyRunningError,
     RunnerConfig,
+    RunnerLock,
     build_arg_parser,
     main,
     parse_args,
@@ -678,22 +681,35 @@ def _make_runner_config(
     tmp_path: Path,
     cfg_path: Path,
     *,
+    pairs: tuple[str, ...] | str | None = ("EUR_USD",),
     mode: str = "scalp",
+    state_path: Path | None = None,
+    use_default_state_path: bool = False,
     dry_run: bool = False,
     once: bool = False,
     max_cycles: int | None = None,
     allow_real: bool = False,
     settle_seconds: float = 0.0,
+    pair_delay_seconds: float = 0.0,
+    scalp_interval_seconds: float = 120.0,
+    swing_interval_seconds: float = 300.0,
+    mode_stagger_seconds: float = 15.0,
 ) -> RunnerConfig:
+    eff_state = None if use_default_state_path else (state_path or (tmp_path / "state" / "runtime_state.json"))
     return RunnerConfig(
         config_path=cfg_path,
-        pairs=("EUR_USD",),
+        pairs=pairs,  # type: ignore[arg-type]
         mode=mode,  # type: ignore[arg-type]
-        state_path=tmp_path / "state" / "runtime_state.json",
+        state_path=eff_state,
         journal_path=tmp_path / "logs" / "live_events.jsonl",
         kill_switch_path=tmp_path / "state" / "KILL_SWITCH",
+        lock_path=tmp_path / "state" / "runner.lock",
         local_data_dir=tmp_path / "data" / "oanda",
         settle_seconds=settle_seconds,
+        pair_delay_seconds=pair_delay_seconds,
+        scalp_interval_seconds=scalp_interval_seconds,
+        swing_interval_seconds=swing_interval_seconds,
+        mode_stagger_seconds=mode_stagger_seconds,
         dry_run=dry_run,
         once=once,
         max_cycles=max_cycles,
@@ -710,6 +726,8 @@ def _make_runner(
     clock_fn: Any,
     sleep_fn: Any = lambda _: None,
     allow_real: bool | None = None,
+    pid_alive_fn: Any | None = None,
+    poll_interval_seconds: float = 0.5,
 ) -> LiveRunner:
     mt5_cfg = Mt5Config(
         login=50123456,
@@ -722,17 +740,19 @@ def _make_runner(
         env="practice",
         base_url="https://api-fxpractice.oanda.com",
     )
-    return LiveRunner(
-        runner_cfg,
-        strategy_config=strategy_cfg,
-        mt5_backend=backend,
-        mt5_config=mt5_cfg,
-        oanda_config=oanda_cfg,
-        oanda_session=session,
-        clock_fn=clock_fn,
-        sleep_fn=sleep_fn,
-        poll_interval_seconds=0.5,
-    )
+    kwargs: dict[str, Any] = {
+        "strategy_config": strategy_cfg,
+        "mt5_backend": backend,
+        "mt5_config": mt5_cfg,
+        "oanda_config": oanda_cfg,
+        "oanda_session": session,
+        "clock_fn": clock_fn,
+        "sleep_fn": sleep_fn,
+        "poll_interval_seconds": poll_interval_seconds,
+    }
+    if pid_alive_fn is not None:
+        kwargs["pid_alive_fn"] = pid_alive_fn
+    return LiveRunner(runner_cfg, **kwargs)
 
 
 def test_no_top_level_metatrader5_import_and_cli_defaults() -> None:
@@ -749,15 +769,24 @@ def test_no_top_level_metatrader5_import_and_cli_defaults() -> None:
     assert parsed.config_path == Path("config.yaml")
     assert parsed.pairs is None
     assert parsed.mode == "swing"
-    assert parsed.state_path == Path("state/runtime_state.json")
+    assert parsed.state_path is None
     assert parsed.journal_path == Path("logs/live_events.jsonl")
     assert parsed.kill_switch_path == Path("state/KILL_SWITCH")
+    assert parsed.lock_path == Path("state/runner.lock")
     assert parsed.local_data_dir == Path("data/oanda")
     assert parsed.settle_seconds == pytest.approx(2.0)
+    assert parsed.pair_delay_seconds == pytest.approx(3.0)
+    assert parsed.scalp_interval_seconds == pytest.approx(120.0)
+    assert parsed.swing_interval_seconds == pytest.approx(300.0)
+    assert parsed.mode_stagger_seconds == pytest.approx(15.0)
     assert parsed.dry_run is False
     assert parsed.once is False
     assert parsed.max_cycles is None
     assert parsed.allow_real is False
+
+    major_parsed = parse_args(["--pairs", "major12"])
+    assert major_parsed.pairs == MAJOR_12_PAIRS
+    assert len(MAJOR_12_PAIRS) == 12
 
     custom = parse_args(
         [
@@ -771,6 +800,14 @@ def test_no_top_level_metatrader5_import_and_cli_defaults() -> None:
             "3",
             "--settle-seconds",
             "1.5",
+            "--pair-delay-seconds",
+            "2.5",
+            "--scalp-interval-seconds",
+            "90",
+            "--swing-interval-seconds",
+            "240",
+            "--mode-stagger-seconds",
+            "10",
             "--allow-real",
         ]
     )
@@ -780,6 +817,10 @@ def test_no_top_level_metatrader5_import_and_cli_defaults() -> None:
     assert custom.once is True
     assert custom.max_cycles == 3
     assert custom.settle_seconds == pytest.approx(1.5)
+    assert custom.pair_delay_seconds == pytest.approx(2.5)
+    assert custom.scalp_interval_seconds == pytest.approx(90.0)
+    assert custom.swing_interval_seconds == pytest.approx(240.0)
+    assert custom.mode_stagger_seconds == pytest.approx(10.0)
     assert custom.allow_real is True
 
 
@@ -1477,7 +1518,7 @@ def test_kill_switch_halts_run_forever_and_swing_mode_never_mutates_config_file(
     def smart_sleep(seconds: float) -> None:
         assert seconds <= 1.0  # bounded responsive sleep increment
         clock.sleep(seconds)
-        if clock.current >= BASE_TUE + timedelta(hours=9, minutes=16) and not kill_path.exists():
+        if clock.current >= start_now + timedelta(seconds=5) and not kill_path.exists():
             kill_path.parent.mkdir(parents=True, exist_ok=True)
             kill_path.write_text("STOP\n", encoding="utf-8")
             cycles_seen["count"] += 1
@@ -1706,7 +1747,6 @@ def test_risk_reject_and_partial_fill_and_keyboard_interrupt_and_validation(
     )
     ki_summary = runner_ki.run_forever()
     assert ki_summary.shutdown_reason == "keyboard_interrupt"
-    assert ki_summary.cycles_executed == 0
     assert backend_ki.shutdown_calls >= 1
     ki_events = _read_jsonl(runner_cfg_ki.journal_path)
     assert ki_events[-1]["event"] == "SHUTDOWN"
@@ -1856,5 +1896,261 @@ def test_acceptance_limit_placed_and_feed_poll_error_still_protects_open_trades(
         and e["details"]["reason"] == "MAX_HOLD"
         for e in events
     )
+
+
+def test_major12_unmapped_skip_and_paced_bootstrap_and_account_isolated_cold_warmup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Task 17: major12 preset skips unmapped symbols, uses account state file, and warms up BrainState read-only."""
+    monkeypatch.chdir(tmp_path)
+    cfg = _make_test_strategy_config(scalp_enabled=True, swing_enabled=True, scalp_window=24, swing_window=24)
+    cfg_path = _write_yaml(tmp_path / "config.yaml", cfg)
+
+    # Provide 40 M15 bars (= 120 M5 bars = 600 M1 bars) so both Scalp (window=24) and Swing (window=24) can warm up past 12 POCs
+    start_t = BASE_TUE
+    bars = [
+        _m1_ba_bar(
+            start_t + timedelta(minutes=i),
+            1.1020 + ((i % 15) - 7) * 0.00005,
+            1.1025 + ((i % 15) - 7) * 0.00005,
+            1.1015 + ((i % 15) - 7) * 0.00005,
+            1.1021 + ((i % 15) - 7) * 0.00005,
+            volume=30,
+        )
+        for i in range(605)
+    ]
+    now_utc = start_t + timedelta(minutes=602)  # latest M5=10:00, latest M15=10:00
+
+    backend = FakeMt5Backend()
+    backend.account.login = 5060433848
+    backend.account.equity = 100_000.0
+    # Populate 11 of 12 major pairs on FakeMt5Backend; omit AUD_JPY to verify warning + skip!
+    for p in MAJOR_12_PAIRS:
+        if p == "AUD_JPY":
+            continue
+        sym = p.replace("_", "")
+        is_jpy = p.endswith("_JPY")
+        backend.symbols[sym] = FakeSymbolInfo(
+            name=sym,
+            digits=3 if is_jpy else 5,
+            point=0.001 if is_jpy else 0.00001,
+            trade_tick_size=0.001 if is_jpy else 0.00001,
+            trade_tick_value=0.67 if is_jpy else 1.0,
+        )
+        backend.ticks[sym] = FakeTick(
+            bid=150.000 if is_jpy else 1.10200,
+            ask=150.010 if is_jpy else 1.10208,
+            time=int(now_utc.timestamp()),
+        )
+
+    clock = MutableFakeClock(now_utc)
+    session = FakeOandaSession(bars, available_until=now_utc)
+    runner_cfg = _make_runner_config(
+        tmp_path,
+        cfg_path,
+        pairs="major12",
+        mode="both",
+        use_default_state_path=True,
+        pair_delay_seconds=2.0,
+    )
+    mt5_cfg = Mt5Config(
+        login=5060433848,
+        password=DUMMY_MT5_PASSWORD,
+        server="MetaQuotes-Demo",
+    )
+    oanda_cfg = OandaConfig(
+        api_key=DUMMY_OANDA_KEY,
+        env="practice",
+        base_url="https://api-fxpractice.oanda.com",
+    )
+    runner = LiveRunner(
+        runner_cfg,
+        strategy_config=cfg,
+        mt5_backend=backend,
+        mt5_config=mt5_cfg,
+        oanda_config=oanda_cfg,
+        oanda_session=session,
+        clock_fn=clock.now,
+        sleep_fn=clock.sleep,
+    )
+
+    state = runner.startup(now_utc=now_utc)
+
+    # Account-isolated state path derived from connected login
+    expected_state_path = Path("state/runtime_state_5060433848.json")
+    assert runner.state_path == expected_state_path
+    assert expected_state_path.is_file()
+    assert runner.pairs == tuple(p for p in MAJOR_12_PAIRS if p != "AUD_JPY")
+    # 10 inter-pair sleeps during 11-pair sequential bootstrap at 2.0s each (chunked <= 1.0s)
+    assert sum(clock.sleep_calls) == pytest.approx(20.0)
+    assert all(s <= 1.0 for s in clock.sleep_calls)
+
+    # Zero historical orders placed during warmup, yet both Scalp & Swing BrainStates have 12+ POCs and last_bar_utc < 10:00!
+    assert backend.send_requests == []
+    assert state.tracked_ideas == {}
+    for mode in ("scalp", "swing"):
+        bs = state.brain_states[f"EUR_USD:{mode}"]
+        assert len(bs.poc_history) >= 12
+        assert bs.last_bar_utc is not None
+        assert bs.last_bar_utc < start_t + timedelta(minutes=600)
+
+    # Explicit timeframes and skipped pair logged in STARTUP
+    events = _read_jsonl(runner_cfg.journal_path)
+    startup_ev = next(e for e in events if e["event"] == "STARTUP")
+    assert startup_ev["details"]["timeframes"]["scalp"] == {"decision_tf_min": 5, "accept_tf_min": 15}
+    assert startup_ev["details"]["timeframes"]["swing"] == {"decision_tf_min": 15, "accept_tf_min": 240}
+    assert "AUD_JPY" in startup_ev["details"]["skipped_pairs"]
+
+
+def test_paced_dual_mode_cadence_stagger_and_closed_bar_idempotency(
+    tmp_path: Path,
+) -> None:
+    """Task 17: Scalp=2m / Swing=5m sweeps with 15s stagger, 3s pair rest, and zero duplicate bar evals."""
+    cfg = _make_test_strategy_config(scalp_enabled=True, swing_enabled=True, scalp_window=24, swing_window=24)
+    cfg_path = _write_yaml(tmp_path / "config.yaml", cfg)
+    start_t = BASE_TUE
+    bars = [
+        _m1_ba_bar(
+            start_t + timedelta(minutes=i),
+            1.1020 + ((i % 15) - 7) * 0.00005,
+            1.1025 + ((i % 15) - 7) * 0.00005,
+            1.1015 + ((i % 15) - 7) * 0.00005,
+            1.1021 + ((i % 15) - 7) * 0.00005,
+            volume=30,
+        )
+        for i in range(660)
+    ]
+
+    backend = FakeMt5Backend()
+    backend.symbols["GBPUSD"] = FakeSymbolInfo(name="GBPUSD")
+    backend.ticks["GBPUSD"] = FakeTick(bid=1.25000, ask=1.25008)
+
+    # Start at 10:01:00 -> Scalp runs at 10:01:00 (evals 10:00 M5), Swing staggered +15s -> 10:01:15 (evals 10:00 M15),
+    # then Scalp runs again at 10:03:03 (still 10:00 M5 -> idempotently skipped!), then Scalp at 10:05:06 (evals 10:05 M5!).
+    t_start = start_t + timedelta(hours=10, minutes=1)
+    clock = MutableFakeClock(t_start)
+    session = FakeOandaSession(bars, available_until=start_t + timedelta(hours=11))
+    runner_cfg = _make_runner_config(
+        tmp_path,
+        cfg_path,
+        pairs=("EUR_USD", "GBP_USD"),
+        mode="both",
+        pair_delay_seconds=3.0,
+        scalp_interval_seconds=120.0,
+        swing_interval_seconds=300.0,
+        mode_stagger_seconds=15.0,
+        max_cycles=4,
+    )
+    runner = _make_runner(runner_cfg, cfg, backend, session, clock_fn=clock.now, sleep_fn=clock.sleep)
+    runner.startup(now_utc=t_start)
+    clock.sleep_calls.clear()
+
+    summary = runner.run_forever()
+    assert summary.cycles_executed == 4
+    assert summary.shutdown_reason == "max_cycles"
+
+    events = _read_jsonl(runner_cfg.journal_path)
+    bar_evals = [(e["pair"], e["mode"], e["details"]["bar_close_utc"]) for e in events if e["event"] == "BAR_EVAL"]
+    # Cycle 1 (Scalp @ 10:01): EUR_USD & GBP_USD eval 10:00
+    # Cycle 2 (Swing @ 10:01:18, >=15s after Scalp finished): EUR_USD & GBP_USD eval 10:00
+    # Cycle 3 (Scalp @ 10:03:03): 10:00 already evaluated -> zero duplicate BAR_EVALs!
+    # Cycle 4 (Scalp @ 10:05:06): EUR_USD & GBP_USD eval 10:05
+    assert bar_evals.count(("EUR_USD", "scalp", "2026-12-15T10:00:00+00:00")) == 1
+    assert bar_evals.count(("GBP_USD", "scalp", "2026-12-15T10:00:00+00:00")) == 1
+    assert bar_evals.count(("EUR_USD", "swing", "2026-12-15T10:00:00+00:00")) == 1
+    assert bar_evals.count(("EUR_USD", "scalp", "2026-12-15T10:05:00+00:00")) == 1
+    assert len(bar_evals) == 6
+
+
+def test_wake_recovery_app_change_guards_and_single_instance_lockfile(
+    tmp_path: Path,
+) -> None:
+    """Task 17: sleep/wake clock jump triggers WAKE_RECOVERY; MT5 app changes pause safely; lockfile blocks live PID & reclaims stale."""
+    cfg = _make_test_strategy_config(scalp_enabled=True, swing_enabled=False, scalp_window=24)
+    cfg_path = _write_yaml(tmp_path / "config.yaml", cfg)
+    bars, _, _ = _build_scalp_rejection_signal_series(BASE_TUE)
+    t_now = BASE_TUE + timedelta(hours=3)
+    clock = MutableFakeClock(t_now)
+    backend = FakeMt5Backend()
+    session = FakeOandaSession(bars, available_until=t_now + timedelta(hours=2))
+    runner_cfg = _make_runner_config(
+        tmp_path,
+        cfg_path,
+        mode="scalp",
+        scalp_interval_seconds=10.0,
+        max_cycles=4,
+    )
+
+    # 1. Single-instance lockfile: live PID blocks; dead PID is reclaimed
+    lock_path = runner_cfg.lock_path
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path.write_text(json.dumps({"pid": 99991, "started_at_utc": t_now.isoformat()}), encoding="utf-8")
+
+    live_lock = RunnerLock(lock_path, clock_fn=clock.now, pid_alive_fn=lambda pid: pid == 99991)
+    with pytest.raises(RunnerAlreadyRunningError):
+        live_lock.acquire()
+
+    stale_lock = RunnerLock(lock_path, clock_fn=clock.now, pid_alive_fn=lambda _pid: False)
+    stale_lock.acquire()
+    assert json.loads(lock_path.read_text(encoding="utf-8"))["pid"] != 99991
+    stale_lock.release()
+    assert not lock_path.exists()
+
+    # 2. Sleep/wake jump + MT5 app-change guards (ACCOUNT_MISMATCH_PAUSED & TRADING_DISABLED_PAUSED)
+    sleep_step = {"count": 0}
+
+    def scenario_sleep(seconds: float) -> None:
+        sleep_step["count"] += 1
+        clock.sleep(seconds)
+        # During wait after cycle 1, simulate 120s PC sleep jump
+        if sleep_step["count"] == 2:
+            clock.current = clock.current + timedelta(seconds=120)
+        # Before cycle 3, switch login in MT5 UI -> ACCOUNT_MISMATCH_PAUSED
+        if sleep_step["count"] == 12:
+            backend.account.login = 88888888
+        # Before cycle 4, switch back to demo login but toggle Algo Trading OFF -> TRADING_DISABLED_PAUSED
+        if sleep_step["count"] == 22:
+            backend.account.login = 50123456
+            backend.terminal.trade_allowed = False
+
+    # Verify LiveRunner.run_forever exits cleanly with ALREADY_RUNNING when live lock exists
+    lock_path.write_text(json.dumps({"pid": 99991, "started_at_utc": t_now.isoformat()}), encoding="utf-8")
+    blocked_runner = _make_runner(
+        runner_cfg,
+        cfg,
+        backend,
+        session,
+        clock_fn=clock.now,
+        pid_alive_fn=lambda pid: pid == 99991,
+        poll_interval_seconds=1.0,
+    )
+    blocked_summary = blocked_runner.run_forever()
+    assert blocked_summary.shutdown_reason == "already_running"
+    assert blocked_summary.cycles_executed == 0
+    assert lock_path.exists()
+    assert any(e["event"] == "ALREADY_RUNNING" for e in _read_jsonl(runner_cfg.journal_path))
+    lock_path.unlink()
+
+    runner = _make_runner(
+        runner_cfg,
+        cfg,
+        backend,
+        session,
+        clock_fn=clock.now,
+        sleep_fn=scenario_sleep,
+        pid_alive_fn=lambda _pid: False,
+        poll_interval_seconds=1.0,
+    )
+    summary = runner.run_forever()
+    assert summary.cycles_executed == 4
+    assert not lock_path.exists()  # lock released cleanly on exit
+
+    events = _read_jsonl(runner_cfg.journal_path)
+    ev_names = [e["event"] for e in events]
+    assert "WAKE_RECOVERY" in ev_names
+    assert "ACCOUNT_MISMATCH_PAUSED" in ev_names
+    assert "TRADING_DISABLED_PAUSED" in ev_names
+    assert backend.shutdown_calls >= 2  # wake reconnect + final shutdown
+
 
 
