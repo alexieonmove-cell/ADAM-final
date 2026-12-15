@@ -36,6 +36,7 @@ DEFAULT_REQUEST_TIMEOUT: float = 10.0
 DEFAULT_SETTLE_SECONDS: float = 2.0
 DEFAULT_MAX_STALE_SECONDS: float = 180.0
 OANDA_MAX_COUNT: int = 5000
+MAX_CANDLES_PER_REQUEST: int = OANDA_MAX_COUNT
 
 _MINUTES_PER_DAY = 1440
 _M1_DELTA = timedelta(minutes=1)
@@ -43,8 +44,7 @@ _ZERO_OFFSET = timedelta(0)
 _SEED_LOOKBACK_DAYS = 14
 _SEED_MAX_STALE_GAP = timedelta(days=7)
 _MAX_BACKWARD_CHUNKS = 20
-_MAX_FORWARD_PAGES = 20
-_OANDA_DEFAULT_PAGE_SIZE = 500
+_MAX_FORWARD_PAGES = 50
 _WEEKEND_DURATION = timedelta(hours=49)  # Fri 21:00 UTC -> Sun 22:00 UTC
 _FALLBACK_DAY = date(1970, 1, 1)
 _ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
@@ -630,13 +630,19 @@ class OandaLiveFeed:
             return []
         return closed_seed
 
-    def _top_up_forward(
+    def _fetch_forward_pages(
         self,
         pair: str,
+        start_open_utc: datetime,
         now_utc: datetime,
-        bars_by_open: dict[datetime, M1BidAskBar],
-    ) -> None:
-        cursor_from = max(bars_by_open)
+        *,
+        context: str,
+        seen_opens: set[datetime] | None = None,
+    ) -> list[M1BidAskBar]:
+        cursor_from = start_open_utc
+        collected: list[M1BidAskBar] = []
+        seen = set(seen_opens) if seen_opens is not None else set()
+
         for _ in range(_MAX_FORWARD_PAGES):
             payload, fetched = self._fetch_candles(
                 pair,
@@ -644,26 +650,53 @@ class OandaLiveFeed:
                     "granularity": "M1",
                     "price": "BA",
                     "from": _format_utc_iso(cursor_from),
+                    "count": str(MAX_CANDLES_PER_REQUEST),
                     "includeFirst": "false",
                 },
-                context="bootstrap-topup",
+                context=context,
             )
-            added = 0
+            raw_candles = payload.get("candles", ())
+            raw_count = len(raw_candles) if isinstance(raw_candles, list) else 0
+
+            added_on_page = 0
             for bar in fetched:
                 if bar.close_time_utc > now_utc:
                     continue
-                if bar.open_time_utc <= cursor_from:
+                if bar.open_time_utc <= cursor_from or bar.open_time_utc in seen:
                     continue
-                if bar.open_time_utc not in bars_by_open:
-                    bars_by_open[bar.open_time_utc] = bar
-                    added += 1
+                seen.add(bar.open_time_utc)
+                collected.append(bar)
+                added_on_page += 1
 
-            raw_count = len(payload.get("candles", ()))
-            if added == 0 or raw_count < _OANDA_DEFAULT_PAGE_SIZE:
+            if added_on_page == 0 or not fetched:
                 break
-            cursor_from = max(bars_by_open)
-            if bars_by_open[cursor_from].close_time_utc >= now_utc - _M1_DELTA:
+            if raw_count < MAX_CANDLES_PER_REQUEST:
                 break
+            if fetched[-1].close_time_utc >= now_utc:
+                break
+            next_cursor = fetched[-1].open_time_utc
+            if next_cursor <= cursor_from:
+                break
+            cursor_from = next_cursor
+
+        return collected
+
+    def _top_up_forward(
+        self,
+        pair: str,
+        now_utc: datetime,
+        bars_by_open: dict[datetime, M1BidAskBar],
+    ) -> None:
+        cursor_from = max(bars_by_open)
+        new_bars = self._fetch_forward_pages(
+            pair,
+            cursor_from,
+            now_utc,
+            context="bootstrap-topup",
+            seen_opens=set(bars_by_open),
+        )
+        for bar in new_bars:
+            bars_by_open[bar.open_time_utc] = bar
 
     def _fill_backwards(
         self,
@@ -755,30 +788,24 @@ class OandaLiveFeed:
         last_open = buf[-1].open_time_utc if buf else None
 
         if last_open is not None:
-            params = {
-                "granularity": "M1",
-                "price": "BA",
-                "from": _format_utc_iso(last_open),
-                "includeFirst": "false",
-            }
+            new_bars = self._fetch_forward_pages(
+                clean_pair,
+                last_open,
+                effective_now,
+                context="poll",
+                seen_opens={b.open_time_utc for b in buf},
+            )
         else:
             params = {
                 "granularity": "M1",
                 "price": "BA",
                 "to": _format_utc_iso(effective_now),
-                "count": str(OANDA_MAX_COUNT),
+                "count": str(MAX_CANDLES_PER_REQUEST),
             }
-
-        _, fetched = self._fetch_candles(clean_pair, params, context="poll")
-        new_bars: list[M1BidAskBar] = []
-        latest_open = last_open
-        for bar in fetched:
-            if bar.close_time_utc > effective_now:
-                continue
-            if latest_open is not None and bar.open_time_utc <= latest_open:
-                continue
-            new_bars.append(bar)
-            latest_open = bar.open_time_utc
+            _, fetched = self._fetch_candles(clean_pair, params, context="poll")
+            new_bars = [
+                bar for bar in fetched if bar.close_time_utc <= effective_now
+            ]
 
         if new_bars:
             buf.extend(new_bars)
@@ -923,6 +950,7 @@ __all__ = [
     "DEFAULT_MAX_STALE_SECONDS",
     "DEFAULT_REQUEST_TIMEOUT",
     "DEFAULT_SETTLE_SECONDS",
+    "MAX_CANDLES_PER_REQUEST",
     "OANDA_MAX_COUNT",
     "OANDA_URLS",
     "M1BidAskBar",

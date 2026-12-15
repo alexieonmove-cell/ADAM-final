@@ -417,6 +417,7 @@ def test_bootstrap_seeds_from_local_csv_gz_and_tops_up_gap(
     assert len(session.calls) == 2
     _assert_no_from_to_count_combo(session.calls)
     assert session.calls[0]["params"]["from"] == "2026-12-15T09:59:00Z"
+    assert session.calls[0]["params"]["count"] == "5000"
     assert session.calls[0]["params"]["includeFirst"] == "false"
     assert session.calls[1]["params"]["to"] == "2026-12-14T23:50:00Z"
     assert str(corrupt_path) in caplog.text
@@ -474,6 +475,7 @@ def test_incremental_poll_appends_closed_dedups_blocks_lookahead_and_trims_buffe
         "granularity": "M1",
         "price": "BA",
         "from": "2026-12-15T10:03:00Z",
+        "count": "5000",
         "includeFirst": "false",
     }
     _assert_no_from_to_count_combo(session.calls)
@@ -909,3 +911,148 @@ def test_redirect_fails_fast_and_config_guards() -> None:
         feed.is_stale("EUR_USD", now_utc, max_age_seconds=-1.0)
     with pytest.raises(ValueError, match="settle_seconds"):
         seconds_until_next_close(now_utc, 5, settle_seconds=-0.5)
+
+
+def test_bootstrap_forward_topup_paginates_over_5000_bars_with_count_5000(
+    tmp_path: Path,
+) -> None:
+    """Bootstrap forward top-up passes count=5000 and paginates across >5000 bars until now_utc."""
+    seed_start = datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
+    seed_bars = tuple(
+        _make_ba_bar(seed_start + timedelta(minutes=i)) for i in range(60)
+    )  # 00:00..00:59 (last close 01:00)
+    write_daily_file(daily_file_path(tmp_path, "EUR_USD", date(2026, 12, 10)), seed_bars)
+
+    # Gap of 6200 minutes after 00:59 -> ends at 2026-12-14T08:19 open (close 08:20)
+    page1_start = datetime(2026, 12, 10, 1, 0, tzinfo=UTC)
+    page1_candles = _make_candle_series(page1_start, 5000)
+    page2_start = page1_start + timedelta(minutes=5000)
+    page2_candles = _make_candle_series(page2_start, 1200)
+    now_utc = page2_start + timedelta(minutes=1200, seconds=2)
+
+    session = FakeSession(
+        [
+            FakeResponse(200, json_data={"candles": page1_candles}),
+            FakeResponse(200, json_data={"candles": page2_candles}),
+        ]
+    )
+    feed = OandaLiveFeed(
+        _make_config(),
+        required_bars=500,
+        max_bars=3000,
+        data_dir=tmp_path,
+        session=session,
+        clock_fn=lambda: now_utc,
+        sleep_fn=lambda _: None,
+    )
+
+    bars = feed.bootstrap("EUR_USD", now_utc=now_utc)
+
+    assert len(session.calls) == 2
+    _assert_no_from_to_count_combo(session.calls)
+    for call in session.calls:
+        assert call["params"]["count"] == "5000"
+        assert call["params"]["includeFirst"] == "false"
+        assert "from" in call["params"]
+        assert "to" not in call["params"]
+    assert session.calls[0]["params"]["from"] == "2026-12-10T00:59:00Z"
+    expected_page2_from = (page1_start + timedelta(minutes=4999)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert session.calls[1]["params"]["from"] == expected_page2_from
+
+    assert len(bars) == 3000  # trimmed to max_bars
+    assert bars[-1].close_time_utc == page2_start + timedelta(minutes=1200)
+    for prev_bar, cur_bar in zip(bars, bars[1:]):
+        assert prev_bar.open_time_utc < cur_bar.open_time_utc
+
+
+def test_poll_paginates_forward_over_5000_bars_after_downtime_until_now_utc() -> None:
+    """Poll loops forward with count=5000 across >5000 bars after downtime and trims buffer."""
+    t_boot = datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
+    boot_candles = _make_candle_series(t_boot, 10)  # 00:00..00:09 (close 00:10)
+
+    # Simulate 6500 minutes of downtime across 2 forward pages (5000 + 1500) + 1 future candle
+    p1_start = t_boot + timedelta(minutes=10)
+    p1_candles = _make_candle_series(p1_start, 5000)
+    p2_start = p1_start + timedelta(minutes=5000)
+    p2_candles = _make_candle_series(p2_start, 1500) + [
+        _oanda_candle(p2_start + timedelta(minutes=1500), complete=True),  # lookahead > now
+        _oanda_candle(p2_start + timedelta(minutes=1500), complete=False),
+    ]
+    poll_now = p2_start + timedelta(minutes=1500, seconds=2)
+
+    session = FakeSession(
+        [
+            FakeResponse(200, json_data={"candles": boot_candles}),
+            FakeResponse(200, json_data={"candles": p1_candles}),
+            FakeResponse(200, json_data={"candles": p2_candles}),
+        ]
+    )
+    feed = OandaLiveFeed(
+        _make_config(),
+        required_bars=10,
+        max_bars=1000,
+        session=session,
+        clock_fn=lambda: t_boot + timedelta(minutes=10, seconds=2),
+        sleep_fn=lambda _: None,
+    )
+    feed.bootstrap("EUR_USD", now_utc=t_boot + timedelta(minutes=10, seconds=2))
+
+    added = feed.poll("EUR_USD", now_utc=poll_now)
+
+    assert len(session.calls) == 3  # 1 bootstrap + 2 forward poll pages
+    _assert_no_from_to_count_combo(session.calls)
+    for call in session.calls[1:]:
+        assert call["params"]["count"] == "5000"
+        assert call["params"]["includeFirst"] == "false"
+        assert "from" in call["params"]
+        assert "to" not in call["params"]
+    assert session.calls[1]["params"]["from"] == "2026-12-10T00:09:00Z"
+    assert session.calls[2]["params"]["from"] == (p1_start + timedelta(minutes=4999)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+
+    assert len(added) == 6500
+    for prev_bar, cur_bar in zip(added, added[1:]):
+        assert prev_bar.open_time_utc < cur_bar.open_time_utc
+    buf = feed.get_bars("EUR_USD")
+    assert len(buf) == 1000  # bounded to max_bars
+    assert buf[-1].close_time_utc == p2_start + timedelta(minutes=1500)
+    assert feed.is_stale("EUR_USD", now_utc=poll_now) is False
+
+
+def test_forward_pagination_stops_on_exact_now_utc_or_zero_new_bars() -> None:
+    """Forward pagination stops immediately when a 5000-bar page reaches now_utc or yields 0 new bars."""
+    t_boot = datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
+    boot_candles = _make_candle_series(t_boot, 5)  # 00:00..00:04 (close 00:05)
+    p1_start = t_boot + timedelta(minutes=5)
+    p1_candles = _make_candle_series(p1_start, 5000)
+    exact_now = p1_start + timedelta(minutes=5000)
+
+    session = FakeSession(
+        [
+            FakeResponse(200, json_data={"candles": boot_candles}),
+            FakeResponse(200, json_data={"candles": p1_candles}),
+            FakeResponse(200, json_data={"candles": [_oanda_candle(t_boot + timedelta(minutes=4))]}),
+        ]
+    )
+    feed = OandaLiveFeed(
+        _make_config(),
+        required_bars=5,
+        max_bars=6000,
+        session=session,
+        clock_fn=lambda: t_boot + timedelta(minutes=5),
+        sleep_fn=lambda _: None,
+    )
+    feed.bootstrap("EUR_USD", now_utc=t_boot + timedelta(minutes=5))
+
+    # Full 5000-bar page ending right at exact_now -> stops in 1 call (no extra empty poll)
+    added1 = feed.poll("EUR_USD", now_utc=exact_now)
+    assert len(added1) == 5000
+    assert len(session.calls) == 2
+
+    # Zero new bars (only older/duplicate candle returned) -> stops cleanly in 1 call
+    added2 = feed.poll("EUR_USD", now_utc=exact_now + timedelta(minutes=1))
+    assert added2 == ()
+    assert len(session.calls) == 3
+
+
