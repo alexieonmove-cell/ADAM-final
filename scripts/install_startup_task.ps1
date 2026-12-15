@@ -15,7 +15,7 @@ if ($Remove) {
         Write-Output "Scheduled task '$TaskName' is not installed."
         exit 0
     }
-    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop
     Write-Output "Removed scheduled task '$TaskName'."
     exit 0
 }
@@ -30,7 +30,9 @@ $Action = New-ScheduledTaskAction `
     -Argument $ActionArgs `
     -WorkingDirectory $RepoRoot
 
-$Trigger = New-ScheduledTaskTrigger -AtLogOn
+$UserId = if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME }
+
+$Trigger = New-ScheduledTaskTrigger -AtLogOn -User $UserId
 
 $Settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
@@ -41,7 +43,6 @@ $Settings = New-ScheduledTaskSettingsSet `
     -RestartInterval (New-TimeSpan -Minutes 1) `
     -ExecutionTimeLimit ([TimeSpan]::Zero)
 
-$UserId = if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME }
 $Principal = New-ScheduledTaskPrincipal `
     -UserId $UserId `
     -LogonType Interactive `
@@ -54,7 +55,8 @@ Register-ScheduledTask `
     -Settings $Settings `
     -Principal $Principal `
     -Description "Auto-starts ADAM V7 12-pair Demo runner at Windows logon." `
-    -Force | Out-Null
+    -Force `
+    -ErrorAction Stop | Out-Null
 
-$registered = Get-ScheduledTask -TaskName $TaskName
+$registered = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
 Write-Output ("Installed Scheduled Task '{0}' (State={1}, WorkingDir='{2}')." -f $registered.TaskName, $registered.State, $RepoRoot)
