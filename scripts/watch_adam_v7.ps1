@@ -94,6 +94,12 @@ function Get-StartupTally {
         OrderExecRejected     = 0
         RiskReject            = 0
         LifecycleAction       = 0
+        LimitCancels          = 0
+        LimitCancelByReason   = [ordered]@{
+            "LIMIT_T1_RUNAWAY"  = 0
+            "LIMIT_VA_UNFROZEN" = 0
+            "LIMIT_TTL_EXPIRED" = 0
+        }
         StaleFeed             = 0
         ErrorCount            = 0
         AccountMismatchPaused = 0
@@ -178,7 +184,16 @@ function Get-StartupTally {
                 if (-not $tally.RejectPairs.ContainsKey($rsn)) { $tally.RejectPairs[$rsn] = New-Object System.Collections.Generic.HashSet[string] }
                 [void]$tally.RejectPairs[$rsn].Add($pair)
             }
-            "LIFECYCLE_ACTION" { $tally.LifecycleAction++ }
+            "LIFECYCLE_ACTION" {
+                $tally.LifecycleAction++
+                $lcRsn = if ($det -and $det.reason) { ([string]$det.reason).ToUpperInvariant() } else { "LIFECYCLE" }
+                $lcAct = if ($det -and $det.action) { ([string]$det.action).ToUpperInvariant() } else { "" }
+                if ($lcRsn -in @("LIMIT_T1_RUNAWAY", "LIMIT_VA_UNFROZEN", "LIMIT_TTL_EXPIRED") -or $lcAct -match "CANCEL" -or $lcRsn -match "LIMIT") {
+                    $tally.LimitCancels++
+                    if (-not $tally.LimitCancelByReason.Contains($lcRsn)) { $tally.LimitCancelByReason[$lcRsn] = 0 }
+                    $tally.LimitCancelByReason[$lcRsn]++
+                }
+            }
             "STALE_FEED" { $tally.StaleFeed++ }
             "ERROR" { $tally.ErrorCount++ }
             "ACCOUNT_MISMATCH_PAUSED" { $tally.AccountMismatchPaused++ }
@@ -282,6 +297,33 @@ function Format-EventLine {
         $detailTxt = $msg
         $color = "Red"
     }
+    elseif ($evName -in @("SWEEP_TICK")) {
+        $outcome = if ($det -and $det.outcome) { [string]$det.outcome } else { "SCAN" }
+        $rsnUpper = if ($det -and $det.reason) { ([string]$det.reason).ToUpperInvariant() } else { "" }
+        if ($SkipNoSetup -and ($rsnUpper -eq "NO_SETUP" -or $rsnUpper -eq "ALREADY_EVALUATED")) {
+            return $null
+        }
+        $reason = $rsnUpper
+        if (-not $reason) { $reason = "SWEEP_TICK" }
+        $barHhmm = if ($det -and $det.bar_hhmm) { [string]$det.bar_hhmm } else { "" }
+        $detailTxt = "bar=$barHhmm -> $outcome"
+        $color = "DarkGray"
+    }
+    elseif ($evName -eq "SWEEP_DONE") {
+        $reason = "SWEEP_DONE"
+        $nextTxt = ""
+        if ($det -and $det.next_in_seconds) {
+            $nextParts = @()
+            foreach ($mKey in @("scalp", "swing")) {
+                if ($null -ne $det.next_in_seconds.$mKey) {
+                    $nextParts += "next $mKey in $($det.next_in_seconds.$mKey)s"
+                }
+            }
+            if ($nextParts.Count -gt 0) { $nextTxt = " | " + ($nextParts -join ", ") }
+        }
+        $detailTxt = "eval=$($det.evaluated) ord=$($det.orders) rej=$($det.rejects)$nextTxt"
+        $color = "Cyan"
+    }
     elseif ($evName -in @("STARTUP", "WAKE_RECOVERY")) {
         $reason = $evName
         if ($evName -eq "STARTUP" -and $det) {
@@ -328,8 +370,8 @@ function Show-Banner {
         $tally.BarEval, $tally.NoSetup, $tally.ScoreBelowThreshold, $tally.SpikeBar, $tally.OrderPlan, $tally.OrderExecPlaced, $tally.OrderExecRejected)
     Write-Host ("  Tally       : {0}" -f $execSummary) -ForegroundColor Gray
 
-    $guardSummary = ("RISK_REJECT={0} | LIFECYCLE={1} | STALE_FEED={2} | ERROR={3} | ACCT_PAUSED={4} | TRADE_DISABLED={5}" -f `
-        $tally.RiskReject, $tally.LifecycleAction, $tally.StaleFeed, $tally.ErrorCount, $tally.AccountMismatchPaused, $tally.TradingDisabledPaused)
+    $guardSummary = ("RISK_REJECT={0} | CANCELS={1} (T1_RUNAWAY={2}, VA_UNFROZEN={3}, TTL_EXPIRED={4}) | STALE={5} | ERR={6}" -f `
+        $tally.RiskReject, $tally.LimitCancels, $tally.LimitCancelByReason["LIMIT_T1_RUNAWAY"], $tally.LimitCancelByReason["LIMIT_VA_UNFROZEN"], $tally.LimitCancelByReason["LIMIT_TTL_EXPIRED"], $tally.StaleFeed, $tally.ErrorCount)
     Write-Host ("  Guards/Ops  : {0}" -f $guardSummary) -ForegroundColor Yellow
 
     if ($tally.RejectReasons.Count -gt 0) {
@@ -344,7 +386,7 @@ function Show-Banner {
     }
 
     if (Test-Path -LiteralPath $ConsoleLogPath) {
-        $tailConsole = Get-Content -LiteralPath $ConsoleLogPath -Tail 3 -Encoding UTF8 -ErrorAction SilentlyContinue
+        $tailConsole = Get-Content -LiteralPath $ConsoleLogPath -Tail 6 -Encoding UTF8 -ErrorAction SilentlyContinue
         if ($tailConsole) {
             Write-Host "  Console Tail:" -ForegroundColor Cyan
             foreach ($cl in $tailConsole) {

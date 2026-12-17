@@ -117,6 +117,8 @@ VALID_EVENTS: frozenset[str] = frozenset(
         "LIFECYCLE_ACTION",
         "RISK_REJECT",
         "ORDER_EXEC",
+        "SWEEP_TICK",
+        "SWEEP_DONE",
         "STALE_FEED",
         "WEEKEND_FLAT",
         "WAKE_RECOVERY",
@@ -931,6 +933,7 @@ class LiveRunner:
         self._paused_on_mismatch = False
         self._paused_reason: str | None = None
         self._wake_recovered = False
+        self._next_due: dict[Mode, datetime] = {}
 
     @property
     def runner_config(self) -> RunnerConfig:
@@ -1053,6 +1056,13 @@ class LiveRunner:
         if snapshot.m1_bars:
             return snapshot.m1_bars[-1].close + (snapshot.spread / 2.0)
         raise RuntimeError(f"Cannot compute oanda_mid without OANDA bars for {pair}")
+
+    def _emit_console(self, message: str, *, ts_utc: datetime | None = None) -> None:
+        """Print one secret-redacted, UTC-timestamped line to stdout with immediate flush."""
+        ts = _require_utc(self._clock_fn() if ts_utc is None else ts_utc, "ts_utc")
+        stamp = ts.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        safe_msg = redact_secrets(str(message), self._secrets)
+        print(f"[{stamp}] {safe_msg}", flush=True)
 
     def _check_kill_switch(self, ts_utc: datetime) -> bool:
         if not self._runner_config.kill_switch_path.exists():
@@ -1296,6 +1306,12 @@ class LiveRunner:
                 "warmed_keys": warmed_keys,
             },
         )
+        login_val = getattr(self._mt5, "connected_login", self._mt5.config.login)
+        self._emit_console(
+            f"STARTUP login={login_val} demo={not self._runner_config.allow_real} "
+            f"equity={account.equity:.2f} pairs={len(self._pairs)} modes={','.join(self._active_modes)}",
+            ts_utc=effective_now,
+        )
         return self._state
 
     def _increment_idea_bars(self, pair: str, mode: Mode) -> None:
@@ -1320,6 +1336,19 @@ class LiveRunner:
         lc_snapshot: Snapshot,
         brain_state: BrainState,
     ) -> int:
+        actions_count, _, _ = self._handle_lifecycle_exits_with_tags(
+            pair, mode, bar_close_utc, lc_snapshot, brain_state
+        )
+        return actions_count
+
+    def _handle_lifecycle_exits_with_tags(
+        self,
+        pair: str,
+        mode: Mode,
+        bar_close_utc: datetime,
+        lc_snapshot: Snapshot,
+        brain_state: BrainState,
+    ) -> tuple[int, list[str], list[str]]:
         assert self._state is not None
         self._increment_idea_bars(pair, mode)
         open_trades = to_core_open_trades(self._state)
@@ -1334,9 +1363,19 @@ class LiveRunner:
 
         weekend_flat_actions: list[dict[str, Any]] = []
         actions_count = 0
+        action_tags: list[str] = []
+        action_reasons: list[str] = []
+
+        def _format_lifecycle_tag(act: LifecycleAction) -> str:
+            act_upper = str(act.action).upper()
+            rsn_upper = str(act.reason).upper()
+            verb = "CANCEL" if ("CANCEL" in act_upper or "LIMIT" in rsn_upper) else "CLOSE"
+            return f"{verb}({rsn_upper})"
 
         for action in actions:
             actions_count += 1
+            action_reasons.append(str(action.reason).upper())
+            action_tags.append(_format_lifecycle_tag(action))
             if self._runner_config.dry_run:
                 self._event_logger.log(
                     "LIFECYCLE_ACTION",
@@ -1400,7 +1439,7 @@ class LiveRunner:
                 },
             )
 
-        return actions_count
+        return (actions_count, action_tags, action_reasons)
 
     def _handle_order_plan(
         self,
@@ -1413,6 +1452,22 @@ class LiveRunner:
         *,
         oanda_now_utc: datetime | None = None,
     ) -> tuple[int, int, int]:
+        ex, rj, dry, _, _ = self._handle_order_plan_with_outcome(
+            pair, mode, bar_close_utc, plan, snapshot, spec, oanda_now_utc=oanda_now_utc
+        )
+        return (ex, rj, dry)
+
+    def _handle_order_plan_with_outcome(
+        self,
+        pair: str,
+        mode: Mode,
+        bar_close_utc: datetime,
+        plan: OrderPlan,
+        snapshot: Snapshot,
+        spec: SymbolSpec,
+        *,
+        oanda_now_utc: datetime | None = None,
+    ) -> tuple[int, int, int, str, str]:
         assert self._state is not None
         quote_now = bar_close_utc if oanda_now_utc is None else oanda_now_utc
         account = self._fetch_and_roll_account(self._state, quote_now)
@@ -1445,7 +1500,7 @@ class LiveRunner:
                     "equity": account.equity,
                 },
             )
-            return (0, 1, 0)
+            return (0, 1, 0, f"RISK_REJECT({risk_res.reason})", str(risk_res.reason))
 
         oanda_mid = self._compute_oanda_mid(pair, quote_now, snapshot)
         if self._runner_config.dry_run:
@@ -1476,7 +1531,7 @@ class LiveRunner:
                     "score_total": plan.score.total,
                 },
             )
-            return (0, 0, 1)
+            return (0, 0, 1, "ORDER_EXEC(DRY_RUN)", "DRY_RUN")
 
         exec_res = self._mt5.execute_plan(
             risk_res,
@@ -1522,7 +1577,13 @@ class LiveRunner:
                 "score_total": plan.score.total,
             },
         )
-        return (orders_executed, 0, 0)
+        exec_tag = (
+            f"ORDER_EXEC({exec_res.status}:{exec_res.reason})"
+            if exec_res.status == "REJECTED" and exec_res.reason
+            else f"ORDER_EXEC({exec_res.status})"
+        )
+        exec_reason = str(exec_res.reason or exec_res.status)
+        return (orders_executed, 0, 0, exec_tag, exec_reason)
 
     def _log_bar_eval(
         self,
@@ -1625,16 +1686,39 @@ class LiveRunner:
         feed_stale: bool,
     ) -> tuple[bool, bool, int, int, int, int]:
         """Evaluate one ``(pair, mode)`` at ``eval_close_utc``; returns (eval, skip, exec, rej, lc, dry)."""
+        did_eval, did_skip, ex, rj, lc, dry, _, _ = self._evaluate_pair_mode_detail(
+            pair,
+            mode,
+            eval_close_utc,
+            oanda_now_utc,
+            spec,
+            feed_stale=feed_stale,
+        )
+        return (did_eval, did_skip, ex, rj, lc, dry)
+
+    def _evaluate_pair_mode_detail(
+        self,
+        pair: str,
+        mode: Mode,
+        eval_close_utc: datetime,
+        oanda_now_utc: datetime,
+        spec: SymbolSpec,
+        *,
+        feed_stale: bool,
+    ) -> tuple[bool, bool, int, int, int, int, str, str]:
+        """Evaluate one ``(pair, mode)`` returning counts plus human-readable scan outcome/reason."""
         assert self._state is not None
         s_key = state_key(pair, mode)
         prev_mark = self._state.last_evaluated_bar_close_utc.get(s_key)
         if prev_mark is not None and _parse_iso_utc(prev_mark) >= eval_close_utc:
-            return (False, True, 0, 0, 0, 0)
+            return (False, True, 0, 0, 0, 0, "ALREADY_EVALUATED", "ALREADY_EVALUATED")
 
         prev_brain_state = self._state.brain_states.get(s_key, BrainState.initial())
         bars_for_eval = self._feed.get_bars(pair, now_utc=eval_close_utc)
         has_eval_bars = bool(bars_for_eval)
         decision: Decision | None = None
+        outcome_tags: list[str] = []
+        primary_reason = "NO_SETUP"
 
         if not feed_stale and has_eval_bars:
             snapshot = self._feed.build_snapshot(
@@ -1650,14 +1734,22 @@ class LiveRunner:
             self._state.brain_states[s_key] = next_brain_state
             self._log_bar_eval(pair, mode, eval_close_utc, decision, next_brain_state)
             lc_snapshot = snapshot
+            if not isinstance(decision, OrderPlan):
+                primary_reason = str(decision.reason)
+                if decision.reason != "NO_SETUP" and decision.score is not None:
+                    outcome_tags.append(f"{decision.reason}({decision.score.total:.1f})")
+                else:
+                    outcome_tags.append(str(decision.reason))
         else:
             next_brain_state = prev_brain_state
             has_now_bars = bool(self._feed.get_bars(pair, now_utc=oanda_now_utc))
             lc_snapshot = self._build_lifecycle_snapshot(
                 pair, mode, oanda_now_utc, spec, has_bars=has_now_bars
             )
+            primary_reason = "STALE_FEED" if feed_stale else "NO_BARS"
+            outcome_tags.append(primary_reason)
 
-        lifecycle_actions = self._handle_lifecycle_exits(
+        lifecycle_actions, lc_tags, lc_reasons = self._handle_lifecycle_exits_with_tags(
             pair, mode, oanda_now_utc, lc_snapshot, next_brain_state
         )
 
@@ -1665,17 +1757,30 @@ class LiveRunner:
         risk_rejects = 0
         dry_run_intents = 0
         if isinstance(decision, OrderPlan):
-            orders_executed, risk_rejects, dry_run_intents = self._handle_order_plan(
-                pair,
-                mode,
-                eval_close_utc,
-                decision,
-                lc_snapshot,
-                spec,
-                oanda_now_utc=oanda_now_utc,
+            orders_executed, risk_rejects, dry_run_intents, order_tag, order_reason = (
+                self._handle_order_plan_with_outcome(
+                    pair,
+                    mode,
+                    eval_close_utc,
+                    decision,
+                    lc_snapshot,
+                    spec,
+                    oanda_now_utc=oanda_now_utc,
+                )
             )
+            outcome_tags.append(order_tag)
+            primary_reason = order_reason
+
+        if lc_tags:
+            if outcome_tags == ["NO_SETUP"]:
+                outcome_tags = list(lc_tags)
+            else:
+                outcome_tags.extend(lc_tags)
+            if primary_reason in {"NO_SETUP", "STALE_FEED", "NO_BARS"} and lc_reasons:
+                primary_reason = lc_reasons[0]
 
         self._state.last_evaluated_bar_close_utc[s_key] = eval_close_utc.isoformat()
+        outcome_str = redact_secrets(" | ".join(outcome_tags) if outcome_tags else "NO_SETUP", self._secrets)
         return (
             True,
             False,
@@ -1683,6 +1788,8 @@ class LiveRunner:
             risk_rejects,
             lifecycle_actions,
             dry_run_intents,
+            outcome_str,
+            redact_secrets(primary_reason, self._secrets),
         )
 
     def step(self, bar_close_utc: datetime) -> StepResult:
@@ -1802,6 +1909,10 @@ class LiveRunner:
             )
 
         if not self._check_app_guard_for_sweep(sweep_now):
+            self._emit_console(
+                f"SWEEP PAUSED mode={mode} reason={self._paused_reason or 'APP_GUARD'}",
+                ts_utc=sweep_now,
+            )
             return StepResult(
                 bar_close_utc=eval_close,
                 stopped=False,
@@ -1809,6 +1920,11 @@ class LiveRunner:
             )
 
         self._reconcile_and_roll(sweep_now)
+        bar_hhmm = eval_close.astimezone(UTC).strftime("%H:%MZ")
+        self._emit_console(
+            f"SWEEP START mode={mode} pairs={len(self._pairs)} bar={bar_hhmm}",
+            ts_utc=sweep_now,
+        )
 
         evaluated_keys: list[str] = []
         skipped_keys: list[str] = []
@@ -1822,6 +1938,10 @@ class LiveRunner:
             pair_now = _require_utc(self._clock_fn(), "clock_fn()")
             if self._check_kill_switch(pair_now):
                 store.save(self._state)
+                self._emit_console(
+                    f"SWEEP ABORTED mode={mode} reason=KILL_SWITCH",
+                    ts_utc=pair_now,
+                )
                 return StepResult(
                     bar_close_utc=eval_close,
                     stopped=True,
@@ -1839,13 +1959,15 @@ class LiveRunner:
             if feed_stale and not is_fx_market_closed_utc(pair_now):
                 stale_pairs.append(pair)
 
-            did_eval, did_skip, ex, rj, lc, dry = self._evaluate_pair_mode(
-                pair,
-                mode,
-                eval_close,
-                pair_now,
-                spec,
-                feed_stale=feed_stale,
+            did_eval, did_skip, ex, rj, lc, dry, outcome_str, primary_reason = (
+                self._evaluate_pair_mode_detail(
+                    pair,
+                    mode,
+                    eval_close,
+                    pair_now,
+                    spec,
+                    feed_stale=feed_stale,
+                )
             )
             if did_eval:
                 evaluated_keys.append(state_key(pair, mode))
@@ -1856,12 +1978,39 @@ class LiveRunner:
             lifecycle_actions += lc
             dry_run_intents += dry
 
+            scan_ts = _require_utc(self._clock_fn(), "clock_fn()")
+            self._emit_console(
+                f"SCAN {pair} [{mode}] bar={bar_hhmm} -> {outcome_str}",
+                ts_utc=scan_ts,
+            )
+            self._event_logger.log(
+                "SWEEP_TICK",
+                pair=pair,
+                mode=mode,
+                ts_utc=scan_ts,
+                details={
+                    "bar_close_utc": eval_close.isoformat(),
+                    "bar_hhmm": bar_hhmm,
+                    "outcome": outcome_str,
+                    "reason": primary_reason,
+                    "evaluated": did_eval,
+                    "already_evaluated": did_skip,
+                    "feed_stale": feed_stale,
+                    "pair_index": idx + 1,
+                    "total_pairs": len(self._pairs),
+                },
+            )
+
             if (
                 idx + 1 < len(self._pairs)
                 and self._runner_config.pair_delay_seconds > 0.0
             ):
                 if not self._sleep_chunked(self._runner_config.pair_delay_seconds):
                     store.save(self._state)
+                    self._emit_console(
+                        f"SWEEP ABORTED mode={mode} reason=KILL_SWITCH",
+                        ts_utc=_require_utc(self._clock_fn(), "clock_fn()"),
+                    )
                     return StepResult(
                         bar_close_utc=eval_close,
                         stopped=True,
@@ -1876,6 +2025,57 @@ class LiveRunner:
                     )
 
         store.save(self._state)
+        sweep_done_ts = _require_utc(self._clock_fn(), "clock_fn()")
+        stagger_sec = max(0.0, float(self._runner_config.mode_stagger_seconds))
+        min_next_start = sweep_done_ts + timedelta(seconds=stagger_sec)
+        next_in_seconds: dict[str, int] = {}
+        for active_m in self._active_modes:
+            if active_m == mode:
+                rem_sec = float(self._interval_for_mode(active_m))
+            else:
+                other_due = self._next_due.get(active_m)
+                eff_due = (
+                    min_next_start
+                    if other_due is None
+                    else (other_due if other_due >= min_next_start else min_next_start)
+                )
+                rem_sec = max(0.0, (eff_due - sweep_done_ts).total_seconds())
+            next_in_seconds[active_m] = max(0, int(round(rem_sec)))
+
+        next_clause = ", ".join(
+            f"next {active_m} in {next_in_seconds[active_m]}s"
+            for active_m in self._active_modes
+        )
+        checked_count = len(evaluated_keys) + len(skipped_keys)
+        extra_bits: list[str] = []
+        if skipped_keys:
+            extra_bits.append(f"skipped={len(skipped_keys)}")
+        if lifecycle_actions:
+            extra_bits.append(f"cancels={lifecycle_actions}")
+        extra_suffix = f" {' '.join(extra_bits)}" if extra_bits else ""
+        self._emit_console(
+            f"SWEEP DONE mode={mode} evaluated={checked_count} orders={orders_executed} rejects={risk_rejects}{extra_suffix} | {next_clause}",
+            ts_utc=sweep_done_ts,
+        )
+        self._event_logger.log(
+            "SWEEP_DONE",
+            mode=mode,
+            ts_utc=sweep_done_ts,
+            details={
+                "bar_close_utc": eval_close.isoformat(),
+                "bar_hhmm": bar_hhmm,
+                "evaluated": checked_count,
+                "new_evaluations": len(evaluated_keys),
+                "skipped": len(skipped_keys),
+                "pairs_total": len(self._pairs),
+                "orders": orders_executed,
+                "rejects": risk_rejects,
+                "lifecycle_actions": lifecycle_actions,
+                "dry_run_intents": dry_run_intents,
+                "stale_pairs": list(stale_pairs),
+                "next_in_seconds": next_in_seconds,
+            },
+        )
         return StepResult(
             bar_close_utc=eval_close,
             stopped=False,
@@ -2031,6 +2231,7 @@ class LiveRunner:
                 next_due: dict[Mode, datetime] = {
                     m: init_now for m in self._active_modes
                 }
+                self._next_due = next_due
                 last_sweep_end_utc: datetime | None = None
                 stagger_delta = timedelta(
                     seconds=self._runner_config.mode_stagger_seconds
@@ -2073,9 +2274,11 @@ class LiveRunner:
                         self._wake_recovered = False
                         wake_now = _require_utc(self._clock_fn(), "clock_fn()")
                         next_due = {m: wake_now for m in self._active_modes}
+                        self._next_due = next_due
                         last_sweep_end_utc = None
                         continue
 
+                    self._next_due = next_due
                     sweep_start = _require_utc(self._clock_fn(), "clock_fn()")
                     try:
                         step_res = self.run_mode_sweep(chosen_mode, sweep_start)
@@ -2085,6 +2288,7 @@ class LiveRunner:
                         next_due[chosen_mode] = sweep_end + timedelta(
                             seconds=self._interval_for_mode(chosen_mode)
                         )
+                        self._next_due = next_due
                         if step_res.kill_switch_triggered:
                             shutdown_reason = "kill_switch"
                             break
@@ -2097,6 +2301,7 @@ class LiveRunner:
                         next_due[chosen_mode] = err_ts + timedelta(
                             seconds=self._interval_for_mode(chosen_mode)
                         )
+                        self._next_due = next_due
                         self._log_error("step", exc, ts_utc=err_ts, mode=chosen_mode)
                         if self._is_fatal_safety_error(exc):
                             shutdown_reason = "fatal_safety_error"

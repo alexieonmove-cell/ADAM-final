@@ -160,10 +160,18 @@ Write-RunnerLog ("Launching ADAM V7 runner: {0} {1}" -f $PythonExe, ($RunnerArgs
 
 $prevEap = $ErrorActionPreference
 $ErrorActionPreference = "Continue"
+$env:PYTHONUNBUFFERED = "1"
+$env:PYTHONIOENCODING = "utf-8"
 try {
     & $PythonExe @RunnerArgs 2>&1 | ForEach-Object {
-        $ts = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
-        $formatted = "[$ts] $_"
+        $lineText = "$_"
+        if ($lineText -match '^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\]') {
+            $formatted = $lineText
+        }
+        else {
+            $ts = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+            $formatted = "[$ts] $lineText"
+        }
         Add-Content -LiteralPath $ConsoleLog -Value $formatted -Encoding UTF8
         Write-Output $formatted
     }

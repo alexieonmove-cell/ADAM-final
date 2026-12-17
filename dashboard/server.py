@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -229,30 +229,154 @@ def _tail_lines(path: Path, limit: int) -> tuple[bool, list[str]]:
     return True, lines[-limit:]
 
 
-def _summarize_journal_since_startup(journal_path: Path) -> dict[str, Any]:
-    """Summarize scans, orders, rejections, and errors since the latest ``STARTUP`` event."""
-    empty_summary: dict[str, Any] = {
-        "startup_utc": None,
-        "scans": 0,
-        "no_setup": 0,
-        "score_below_threshold": 0,
-        "spike_bar": 0,
-        "order_plans": 0,
-        "orders": 0,
-        "orders_placed": 0,
-        "orders_rejected": 0,
-        "risk_rejects": 0,
-        "lifecycle_actions": 0,
-        "stale_feeds": 0,
-        "errors": 0,
-        "reject_reasons": {},
+_IST_OFFSET = timezone(timedelta(hours=5, minutes=30))
+_LIMIT_CANCEL_REASONS: tuple[str, ...] = (
+    "LIMIT_T1_RUNAWAY",
+    "LIMIT_VA_UNFROZEN",
+    "LIMIT_TTL_EXPIRED",
+)
+
+
+def _format_ist_clock(iso_str: str) -> str:
+    if not iso_str:
+        return "--:--:-- IST"
+    try:
+        dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(_IST_OFFSET).strftime("%H:%M:%S IST")
+    except Exception:
+        return "--:--:-- IST"
+
+
+def _format_journal_event(item: dict[str, Any]) -> dict[str, Any]:
+    """Return a normalized + human-formatted console entry for one ``live_events.jsonl`` record."""
+    ev_name = str(item.get("event") or "EVENT").strip().upper()
+    det = item.get("details") if isinstance(item.get("details"), dict) else {}
+    pair = str(item.get("pair") or "SYSTEM")
+    mode = str(item.get("mode") or "-")
+    ts_str = str(item.get("ts_utc") or item.get("timestamp_utc") or "")
+    ist_time = _format_ist_clock(ts_str)
+    score = det.get("score_total")
+    score_bit = f"score={float(score):.1f} " if isinstance(score, (int, float)) else ""
+
+    decision = "SYSTEM"
+    stage = ev_name
+    reason = str(det.get("reason") or "")
+    detail_msg = ""
+
+    if ev_name == "BAR_EVAL":
+        dk = str(det.get("decision_kind") or "REJECT").upper()
+        decision = "ACCEPTED" if dk == "ORDER_PLAN" else "REJECTED"
+        reason = str(det.get("reason") or dk)
+        stage = "SIGNAL_EMITTED" if decision == "ACCEPTED" else reason
+        if dk == "ORDER_PLAN":
+            detail_msg = f"{det.get('side', '')} {det.get('setup', '')} @ {det.get('edge', '')} {score_bit}".strip()
+        else:
+            va_tag = "frozen" if det.get("is_frozen") else "dev"
+            detail_msg = f"{reason} {score_bit}(va={va_tag})".strip()
+    elif ev_name == "ORDER_EXEC":
+        st = str(det.get("status") or "UNKNOWN").upper()
+        decision = "REJECTED" if st == "REJECTED" else "ACCEPTED"
+        stage = st
+        reason = str(det.get("reason") or st)
+        detail_msg = (
+            f"{st} {det.get('side', '')} {det.get('order_type', '')} @ {det.get('entry', '--')} "
+            f"SL={det.get('stop', '--')} T1={det.get('t1', '--')} T2={det.get('t2', '--')}"
+        ).strip()
+        if st == "REJECTED" and det.get("reason"):
+            detail_msg = f"REJECTED({det.get('reason')}) {detail_msg}"
+    elif ev_name == "RISK_REJECT":
+        decision = "REJECTED"
+        reason = str(det.get("reason") or "RISK_REJECT")
+        stage = f"RISK_GATE:{reason}"
+        spr = det.get("mt5_spread")
+        spr_bit = f" spread={round(float(spr), 5)}" if isinstance(spr, (int, float)) else ""
+        detail_msg = f"RISK_REJECT({reason}) {score_bit}{spr_bit}".strip()
+    elif ev_name == "LIFECYCLE_ACTION":
+        decision = "CLOSED"
+        reason = str(det.get("reason") or det.get("action") or "LIFECYCLE").upper()
+        stage = str(det.get("action") or "LIFECYCLE").upper()
+        detail_msg = f"CANCEL({reason}) status={det.get('status', '--')}"
+    elif ev_name == "SWEEP_TICK":
+        outcome = str(det.get("outcome") or det.get("reason") or "SCAN")
+        reason = outcome
+        stage = "SCAN"
+        if "ORDER_EXEC" in outcome and "REJECTED" not in outcome:
+            decision = "ACCEPTED"
+        elif "RISK_REJECT" in outcome:
+            decision = "REJECTED"
+        elif "CANCEL(" in outcome or "CLOSE(" in outcome:
+            decision = "CLOSED"
+        else:
+            decision = "SYSTEM"
+        bar_hhmm = str(det.get("bar_hhmm") or "")
+        detail_msg = f"SCAN {pair} [{mode}] bar={bar_hhmm} -> {outcome}"
+    elif ev_name == "SWEEP_DONE":
+        decision = "SYSTEM"
+        stage = "SWEEP_DONE"
+        next_map = det.get("next_in_seconds") if isinstance(det.get("next_in_seconds"), dict) else {}
+        next_txt = ", ".join(f"next {m} in {next_map[m]}s" for m in ("scalp", "swing") if m in next_map)
+        reason = f"eval={det.get('evaluated', 0)} ord={det.get('orders', 0)} rej={det.get('rejects', 0)}"
+        detail_msg = (
+            f"SWEEP DONE mode={mode} evaluated={det.get('evaluated', 0)} "
+            f"orders={det.get('orders', 0)} rejects={det.get('rejects', 0)}"
+            + (f" | {next_txt}" if next_txt else "")
+        )
+    else:
+        reason = str(det.get("reason") or det.get("error") or det.get("message") or ev_name)
+        detail_msg = str(det.get("message") or reason or ev_name)
+
+    text = f"[{ist_time}] {detail_msg}" if ev_name in {"SWEEP_TICK", "SWEEP_DONE"} else (
+        f"[{ist_time}] [{ev_name}] {pair}/{mode} · {detail_msg}"
+    )
+    return {
+        "ts_utc": ts_str,
+        "ist_time": ist_time,
+        "event": ev_name,
+        "pair": pair,
+        "mode": mode,
+        "decision": decision,
+        "stage": stage,
+        "reason": reason,
+        "confluence_score": score,
+        "entry": det.get("entry"),
+        "sl": det.get("stop"),
+        "tp": det.get("t2") or det.get("t1"),
+        "text": text,
     }
+
+
+def _summarize_journal_since_startup(journal_path: Path) -> dict[str, Any]:
+    """Summarize scans, orders, rejections, limit cancels, and errors since the latest ``STARTUP`` event."""
+    def _new_empty() -> dict[str, Any]:
+        return {
+            "startup_utc": None,
+            "scans": 0,
+            "no_setup": 0,
+            "score_below_threshold": 0,
+            "spike_bar": 0,
+            "order_plans": 0,
+            "orders": 0,
+            "orders_placed": 0,
+            "orders_rejected": 0,
+            "risk_rejects": 0,
+            "lifecycle_actions": 0,
+            "limit_cancels": 0,
+            "limit_cancels_by_reason": {r: 0 for r in _LIMIT_CANCEL_REASONS},
+            "limit_cancel_pairs": {},
+            "stale_feeds": 0,
+            "errors": 0,
+            "reject_reasons": {},
+            "last_sweep_done": None,
+        }
+
     if not journal_path.exists() or not journal_path.is_file():
-        return empty_summary
+        return _new_empty()
     try:
         raw_lines = journal_path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return empty_summary
+        return _new_empty()
 
     events: list[dict[str, Any]] = []
     last_startup_idx = 0
@@ -271,11 +395,12 @@ def _summarize_journal_since_startup(journal_path: Path) -> dict[str, Any]:
         events.append(item)
 
     if not events:
-        return empty_summary
+        return _new_empty()
 
-    summary = dict(empty_summary)
+    summary = _new_empty()
     reject_counts: dict[str, int] = {}
     reject_pairs: dict[str, set[str]] = {}
+    cancel_pairs: dict[str, set[str]] = {}
 
     def _record_reject(reason: str, pair_name: str) -> None:
         key = reason or "UNKNOWN_REJECT"
@@ -317,6 +442,30 @@ def _summarize_journal_since_startup(journal_path: Path) -> dict[str, Any]:
             _record_reject(str(det.get("reason") or "RISK_REJECT"), pair_name)
         elif ev_name == "LIFECYCLE_ACTION":
             summary["lifecycle_actions"] += 1
+            lc_reason = str(det.get("reason") or "").strip().upper()
+            lc_action = str(det.get("action") or "").strip().upper()
+            if (
+                lc_reason in _LIMIT_CANCEL_REASONS
+                or "CANCEL" in lc_action
+                or "LIMIT" in lc_reason
+            ):
+                cancel_key = lc_reason or "OTHER_LIMIT_CANCEL"
+                summary["limit_cancels"] += 1
+                by_reason = summary["limit_cancels_by_reason"]
+                by_reason[cancel_key] = by_reason.get(cancel_key, 0) + 1
+                if cancel_key not in cancel_pairs:
+                    cancel_pairs[cancel_key] = set()
+                if pair_name and pair_name != "-":
+                    cancel_pairs[cancel_key].add(pair_name)
+        elif ev_name == "SWEEP_DONE":
+            summary["last_sweep_done"] = {
+                "ts_utc": ev.get("ts_utc"),
+                "mode": ev.get("mode"),
+                "evaluated": det.get("evaluated"),
+                "orders": det.get("orders"),
+                "rejects": det.get("rejects"),
+                "next_in_seconds": det.get("next_in_seconds"),
+            }
         elif ev_name == "STALE_FEED":
             summary["stale_feeds"] += 1
         elif ev_name in {"ERROR", "ACCOUNT_MISMATCH_PAUSED", "TRADING_DISABLED_PAUSED"}:
@@ -325,6 +474,10 @@ def _summarize_journal_since_startup(journal_path: Path) -> dict[str, Any]:
     summary["reject_reasons"] = {
         rsn: {"count": cnt, "pairs": sorted(reject_pairs.get(rsn, set()))}
         for rsn, cnt in sorted(reject_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    }
+    summary["limit_cancel_pairs"] = {
+        rsn: sorted(pairs_set)
+        for rsn, pairs_set in sorted(cancel_pairs.items())
     }
     return summary
 
@@ -364,6 +517,17 @@ def _normalize_v7_event(item: dict[str, Any], today_utc: Any) -> tuple[str, bool
         norm_decision = "CLOSED"
         reason = str(details.get("reason") or details.get("action") or "LIFECYCLE")
         stage = str(details.get("action") or "LIFECYCLE").upper()
+    elif raw_event == "SWEEP_TICK":
+        norm_decision = "SYSTEM"
+        stage = "SCAN"
+        reason = str(details.get("outcome") or details.get("reason") or "SCAN")
+    elif raw_event == "SWEEP_DONE":
+        norm_decision = "SYSTEM"
+        stage = "SWEEP_DONE"
+        reason = (
+            f"evaluated={details.get('evaluated', 0)} "
+            f"orders={details.get('orders', 0)} rejects={details.get('rejects', 0)}"
+        )
     else:
         norm_decision = "SYSTEM"
         stage = raw_event or "SYSTEM"
@@ -695,10 +859,21 @@ class DashboardSupervisor:
         }
 
     def get_console(self, *, tail: int = 200) -> dict[str, Any]:
-        """Tail ``logs/runner_console.log`` and ``logs/live_events.jsonl`` with summary and redaction."""
+        """Tail ``logs/runner_console.log`` and ``logs/live_events.jsonl`` with formatted events & summary."""
         capped_tail = max(1, min(int(tail), 1000))
         console_exists, console_lines = _tail_lines(self.worker_log_path, capped_tail)
         events_exists, event_lines = _tail_lines(self.journal_path, capped_tail)
+        formatted_events: list[dict[str, Any]] = []
+        for raw_ev in event_lines:
+            stripped = raw_ev.strip()
+            if not stripped:
+                continue
+            try:
+                parsed_ev = json.loads(stripped)
+            except Exception:
+                continue
+            if isinstance(parsed_ev, dict):
+                formatted_events.append(_format_journal_event(parsed_ev))
         summary = _summarize_journal_since_startup(self.journal_path)
         return redact_secrets(
             {
@@ -710,6 +885,7 @@ class DashboardSupervisor:
                 "events_log_path": str(self.journal_path),
                 "events_exists": events_exists,
                 "event_lines": event_lines,
+                "formatted_events": formatted_events,
                 "summary": summary,
             }
         )

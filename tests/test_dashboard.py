@@ -664,7 +664,9 @@ def test_terminal_monitor_page_wired_cleanly() -> None:
     assert "/api/state" in js_text
     assert "reject_reasons" in js_text
     assert "Hide NO_SETUP" in js_text
-    assert "Orders &amp; Exits" in js_text or "Orders & Exits" in js_text
+    assert "Orders &amp; Cancels" in js_text or "Orders & Cancels" in js_text
+    assert "formatted_events" in js_text
+    assert "limit_cancels" in js_text
     assert "next_scan_seconds" in js_text
     assert "esc(" in js_text
     assert "PS D:\\\\adam final" in js_text or "PS D:\\adam final" in js_text
@@ -944,6 +946,39 @@ def test_console_endpoint_tails_and_scrubs_secrets(
     monkeypatch.setenv("ADAM_DASHBOARD_SHARE_TOKEN", "console-share-tok-123")
 
     paths = _write_v7_fixture(tmp_path)
+    with paths["journal"].open("a", encoding="utf-8") as fh:
+        for reason in ("LIMIT_T1_RUNAWAY", "LIMIT_VA_UNFROZEN", "LIMIT_TTL_EXPIRED"):
+            fh.write(
+                json.dumps(
+                    {
+                        "ts_utc": "2026-12-16T16:10:00+00:00",
+                        "event": "LIFECYCLE_ACTION",
+                        "pair": "EUR_USD",
+                        "mode": "scalp",
+                        "idea_id": f"EURUSD_sc_{reason}",
+                        "details": {"action": "cancel_limit", "reason": reason, "status": "COMPLETED"},
+                    }
+                )
+                + "\n"
+            )
+        fh.write(
+            json.dumps(
+                {
+                    "ts_utc": "2026-12-16T16:11:00+00:00",
+                    "event": "SWEEP_DONE",
+                    "pair": None,
+                    "mode": "scalp",
+                    "idea_id": None,
+                    "details": {
+                        "evaluated": 12,
+                        "orders": 1,
+                        "rejects": 1,
+                        "message": "ok Bearer another-secret-token",
+                    },
+                }
+            )
+            + "\n"
+        )
     console_log = paths["root"] / "logs" / "runner_console.log"
     console_log.write_text(
         "\n".join(
@@ -986,6 +1021,9 @@ def test_console_endpoint_tails_and_scrubs_secrets(
         assert r.status == 200
         assert len(payload["console_lines"]) == 3
         assert len(payload["event_lines"]) <= 3
+        assert isinstance(payload["formatted_events"], list)
+        assert len(payload["formatted_events"]) == 3
+        assert "text" in payload["formatted_events"][0]
         dumped = json.dumps(payload)
         assert "super-secret-console-key" not in dumped
         assert "another-secret-token" not in dumped
@@ -996,7 +1034,13 @@ def test_console_endpoint_tails_and_scrubs_secrets(
         assert summary["orders"] == 1
         assert summary["orders_placed"] == 1
         assert summary["risk_rejects"] == 1
-        assert summary["lifecycle_actions"] == 1
+        assert summary["lifecycle_actions"] == 4
+        assert summary["limit_cancels"] == 4
+        assert summary["limit_cancels_by_reason"] == {
+            "LIMIT_T1_RUNAWAY": 2,
+            "LIMIT_VA_UNFROZEN": 1,
+            "LIMIT_TTL_EXPIRED": 1,
+        }
         assert summary["errors"] == 1
         assert summary["reject_reasons"]["SPREAD_TOO_WIDE"]["count"] == 1
         assert summary["reject_reasons"]["SPREAD_TOO_WIDE"]["pairs"] == ["NZD_USD"]

@@ -2153,4 +2153,108 @@ def test_wake_recovery_app_change_guards_and_single_instance_lockfile(
     assert backend.shutdown_calls >= 2  # wake reconnect + final shutdown
 
 
+def test_sweep_heartbeat_stdout_events_and_secret_redaction(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Runner flushes live SWEEP START/SCAN/SWEEP DONE lines + SWEEP_TICK/SWEEP_DONE JSONL events with secret redaction."""
+    cfg = _make_test_strategy_config(
+        scalp_enabled=True, swing_enabled=True, scalp_window=24, swing_window=24
+    )
+    cfg_path = _write_yaml(tmp_path / "config.yaml", cfg)
+    bars, freeze_close, signal_close = _build_scalp_rejection_signal_series(BASE_TUE)
+    boot_time = BASE_TUE + timedelta(minutes=5 * 23)
+    sig_last = next(b for b in bars if b.close_time_utc == signal_close)
+
+    # 1. Dual-mode cadence emits SWEEP START, SCAN lines, and SWEEP DONE with next-sweep countdowns
+    clock = MutableFakeClock(freeze_close + timedelta(seconds=2))
+    backend = FakeMt5Backend()
+    backend.symbols["GBPUSD"] = FakeSymbolInfo(name="GBPUSD")
+    backend.ticks["GBPUSD"] = FakeTick(bid=1.25000, ask=1.25008)
+    session = FakeOandaSession(bars, available_until=signal_close + timedelta(hours=1))
+    runner_cfg = _make_runner_config(
+        tmp_path / "cadence",
+        cfg_path,
+        pairs=("EUR_USD", "GBP_USD"),
+        mode="both",
+        scalp_interval_seconds=120.0,
+        swing_interval_seconds=300.0,
+        mode_stagger_seconds=15.0,
+        max_cycles=2,
+    )
+    runner = _make_runner(runner_cfg, cfg, backend, session, clock_fn=clock.now, sleep_fn=clock.sleep)
+    runner.startup(now_utc=boot_time)
+    capsys.readouterr()
+
+    summary = runner.run_forever()
+    assert summary.cycles_executed == 2
+    out = capsys.readouterr().out
+    assert "SWEEP START mode=scalp pairs=2" in out
+    assert "SCAN EUR_USD [scalp] bar=" in out
+    assert "SCAN GBP_USD [scalp] bar=" in out
+    assert "SWEEP DONE mode=scalp evaluated=2 orders=0 rejects=0 | next scalp in 120s" in out
+    assert "SWEEP START mode=swing pairs=2" in out
+    assert "SWEEP DONE mode=swing evaluated=2 orders=0 rejects=0 | next " in out
+    assert "next swing in 300s" in out
+
+    # Immediate repeat sweep on the exact same close logs ALREADY_EVALUATED to stdout + SWEEP_TICK
+    runner_dup = _make_runner(runner_cfg, cfg, backend, session, clock_fn=clock.now, sleep_fn=clock.sleep)
+    runner_dup.startup(now_utc=clock.now())
+    capsys.readouterr()
+    runner_dup.run_mode_sweep("scalp", clock.now())
+    dup_out = capsys.readouterr().out
+    assert "SCAN EUR_USD [scalp] bar=" in dup_out
+    assert "-> ALREADY_EVALUATED" in dup_out
+
+    events = _read_jsonl(runner_cfg.journal_path)
+    tick_events = [e for e in events if e["event"] == "SWEEP_TICK"]
+    done_events = [e for e in events if e["event"] == "SWEEP_DONE"]
+    assert len(tick_events) >= 6
+    assert any(t["details"].get("outcome") == "ALREADY_EVALUATED" for t in tick_events)
+    assert len(done_events) >= 2
+    assert "next_in_seconds" in done_events[0]["details"]
+
+    # 2. RISK_REJECT(SPREAD_TOO_WIDE) + secret redaction on stdout and JSONL
+    backend_rej = FakeMt5Backend()
+    backend_rej.ticks["EURUSD"] = FakeTick(
+        bid=sig_last.bid_c,
+        ask=round(sig_last.bid_c + 0.00020, 5),
+        time=int(signal_close.timestamp()),
+    )
+    session_rej = FakeOandaSession(bars, available_until=boot_time)
+    clock_rej = MutableFakeClock(boot_time)
+    cfg_scalp = _make_test_strategy_config(scalp_enabled=True, swing_enabled=False, scalp_window=24)
+    cfg_scalp_path = _write_yaml(tmp_path / "rej_config.yaml", cfg_scalp)
+    runner_cfg_rej = _make_runner_config(tmp_path / "rej", cfg_scalp_path, mode="scalp")
+    runner_rej = _make_runner(
+        runner_cfg_rej, cfg_scalp, backend_rej, session_rej, clock_fn=clock_rej.now, sleep_fn=clock_rej.sleep
+    )
+    runner_rej.startup(now_utc=boot_time)
+    _warmup_scalp_runner(runner_rej, session_rej, clock_rej, BASE_TUE)
+    session_rej.available_until = freeze_close
+    clock_rej.current = freeze_close
+    runner_rej.run_mode_sweep("scalp", freeze_close)
+    session_rej.available_until = signal_close
+    clock_rej.current = signal_close
+    capsys.readouterr()
+
+    runner_rej.run_mode_sweep("scalp", signal_close)
+    rej_out = capsys.readouterr().out
+    assert "-> RISK_REJECT(SPREAD_TOO_WIDE)" in rej_out
+    assert "SWEEP DONE mode=scalp evaluated=1 orders=0 rejects=1" in rej_out
+
+    runner_rej._emit_console(
+        f"Authorization: Bearer {DUMMY_OANDA_KEY} password={DUMMY_MT5_PASSWORD}",
+        ts_utc=signal_close,
+    )
+    secret_out = capsys.readouterr().out
+    assert DUMMY_OANDA_KEY not in secret_out
+    assert DUMMY_MT5_PASSWORD not in secret_out
+    assert "[REDACTED]" in secret_out
+
+    raw_jsonl = runner_cfg_rej.journal_path.read_text(encoding="utf-8")
+    assert DUMMY_OANDA_KEY not in raw_jsonl
+    assert DUMMY_MT5_PASSWORD not in raw_jsonl
+
+
+
 

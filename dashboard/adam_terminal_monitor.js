@@ -21,6 +21,7 @@
     decisions: [],
     consoleLines: [],
     consoleRawEvents: [],
+    formattedEvents: [],
     consoleSummary: null,
     consoleLogPath: "logs/runner_console.log",
     acceptedToday: 0,
@@ -285,7 +286,7 @@
               <div class="tm-pill-group" role="group" aria-label="Filter console events">
                 <button type="button" class="tm-pill active" data-tm-log="ALL">All</button>
                 <button type="button" class="tm-pill" data-tm-log="HIDE_NO_SETUP">Hide NO_SETUP</button>
-                <button type="button" class="tm-pill" data-tm-log="ORDERS_EXITS">Orders &amp; Exits</button>
+                <button type="button" class="tm-pill" data-tm-log="ORDERS_CANCELS">Orders &amp; Cancels</button>
                 <button type="button" class="tm-pill" data-tm-log="REJECTS">Rejects</button>
                 <button type="button" class="tm-pill" data-tm-log="ERRORS">Errors</button>
               </div>
@@ -295,6 +296,7 @@
           <div class="tm-status-strip" id="tmConsoleSummaryStrip" style="margin-bottom:10px;">
             <span class="tm-chip info num" id="tmSumScans">SCANS: 0</span>
             <span class="tm-chip ok num" id="tmSumOrders">ORDERS: 0</span>
+            <span class="tm-chip num" id="tmSumCancels">CANCELS: 0</span>
             <span class="tm-chip num" id="tmSumRiskRejects">RISK REJECTS: 0</span>
             <span class="tm-chip num" id="tmSumErrors">ERRORS: 0</span>
             <span class="tm-chip num" id="tmSumRejectReasons">REJECT REASONS: None</span>
@@ -448,6 +450,7 @@
         const cJson = await conResp.json();
         state.consoleLines = Array.isArray(cJson.console_lines) ? cJson.console_lines : [];
         state.consoleRawEvents = Array.isArray(cJson.event_lines) ? cJson.event_lines : [];
+        state.formattedEvents = Array.isArray(cJson.formatted_events) ? cJson.formatted_events : [];
         state.consoleSummary = cJson.summary && typeof cJson.summary === "object" ? cJson.summary : null;
         if (cJson.console_log_path) state.consoleLogPath = String(cJson.console_log_path);
       }
@@ -717,20 +720,62 @@
     }).join("");
   }
 
+  function _classifyConsoleLine(lineText) {
+    const low = String(lineText || "").toLowerCase();
+    if (low.includes("error") || low.includes("traceback") || low.includes("mismatch") || low.includes("stale_feed")) {
+      return "reject";
+    }
+    if (low.includes("order_exec(placed") || low.includes("order_exec(filled") || low.includes("order_plan") || low.includes("sweep done")) {
+      return "accept";
+    }
+    if (low.includes("risk_reject") || low.includes("cancel(") || low.includes("launching adam v7") || low.includes("sweep start")) {
+      return "warn";
+    }
+    if (low.includes("-> no_setup") || low.includes("-> already_evaluated")) {
+      return "muted";
+    }
+    return "info";
+  }
+
   function renderConsoleLog() {
     const psBody = document.getElementById("tmPsConsoleBody");
     const psMeta = document.getElementById("tmPsConsoleMeta");
-    if (psMeta) psMeta.textContent = `${state.consoleLines.length} lines`;
+
+    // Merge runner_console.log lines with newer formatted_events so UI never stalls at "Launching ADAM V7 runner..."
+    const mergedPsLines = [];
+    for (const rawLine of state.consoleLines) {
+      const txt = String(rawLine ?? "").trimEnd();
+      if (txt) mergedPsLines.push(txt);
+    }
+    const lastTsMatch = mergedPsLines.length
+      ? mergedPsLines[mergedPsLines.length - 1].match(/^\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\]/)
+      : null;
+    const lastConsoleSec = lastTsMatch ? Math.floor(Date.parse(lastTsMatch[1]) / 1000) : 0;
+    const needsMergedFallback =
+      mergedPsLines.length === 0 ||
+      mergedPsLines[mergedPsLines.length - 1].includes("Launching ADAM V7 runner");
+
+    for (const ev of state.formattedEvents.slice(-80)) {
+      const evSec = ev.ts_utc ? Math.floor(Date.parse(ev.ts_utc) / 1000) : 0;
+      const lineTxt = String(ev.text || "").trim();
+      if (!lineTxt) continue;
+      const bodyTxt = lineTxt.replace(/^\[[^\]]+\]\s*/, "");
+      if (
+        needsMergedFallback ||
+        (evSec > lastConsoleSec && (!bodyTxt || !mergedPsLines.some((l) => l.includes(bodyTxt))))
+      ) {
+        mergedPsLines.push(lineTxt);
+      }
+    }
+    const tailMerged = mergedPsLines.slice(-120);
+
+    if (psMeta) psMeta.textContent = `${tailMerged.length} live lines`;
     if (psBody) {
-      if (!state.consoleLines.length) {
-        psBody.innerHTML = `<div class="tm-console-line muted">[EMPTY] No lines yet in logs/runner_console.log.</div>`;
+      if (!tailMerged.length) {
+        psBody.innerHTML = `<div class="tm-console-line muted">[EMPTY] Awaiting live scanner output...</div>`;
       } else {
-        psBody.innerHTML = state.consoleLines.map((rawLine) => {
-          const line = String(rawLine ?? "");
-          const low = line.toLowerCase();
-          const cls = (low.includes("error") || low.includes("traceback") || low.includes("mismatch"))
-            ? "reject"
-            : (low.includes("launching adam v7") ? "accept" : "info");
+        psBody.innerHTML = tailMerged.map((line) => {
+          const cls = _classifyConsoleLine(line);
           return `<div class="tm-console-line ${cls}">${esc(line)}</div>`;
         }).join("");
         psBody.scrollTop = psBody.scrollHeight;
@@ -749,13 +794,26 @@
     const belowCnt = Number(sum.score_below_threshold || 0);
     const ordersPlaced = Number(sum.orders_placed ?? sum.orders ?? 0);
     const ordersRej = Number(sum.orders_rejected || 0);
+    const cancelsTotal = Number(sum.limit_cancels || 0);
+    const cByR = sum.limit_cancels_by_reason && typeof sum.limit_cancels_by_reason === "object"
+      ? sum.limit_cancels_by_reason
+      : {};
+    const cT1 = Number(cByR.LIMIT_T1_RUNAWAY || 0);
+    const cVa = Number(cByR.LIMIT_VA_UNFROZEN || 0);
+    const cTtl = Number(cByR.LIMIT_TTL_EXPIRED || 0);
     const riskRej = Number(sum.risk_rejects || 0);
     const errCnt = Number(sum.errors || 0);
+
     setSumChip("tmSumScans", `SCANS: ${scansCnt} (NO_SETUP ${noSetupCnt} · <70 ${belowCnt})`, "info");
     setSumChip(
       "tmSumOrders",
       ordersRej > 0 ? `ORDERS: ${ordersPlaced} placed (${ordersRej} rej)` : `ORDERS: ${ordersPlaced}`,
       ordersPlaced > 0 ? "ok" : "info"
+    );
+    setSumChip(
+      "tmSumCancels",
+      `CANCELS: ${cancelsTotal} (T1 ${cT1} · VA ${cVa} · TTL ${cTtl})`,
+      cancelsTotal > 0 ? "warn" : "info"
     );
     setSumChip("tmSumRiskRejects", `RISK REJECTS: ${riskRej}`, riskRej > 0 ? "warn" : "info");
     setSumChip("tmSumErrors", `ERRORS: ${errCnt}`, errCnt > 0 ? "bad" : "ok");
@@ -778,26 +836,39 @@
     const meta = document.getElementById("tmLogMeta");
     if (!body) return;
 
-    const filteredEvents = state.decisions.filter((ev) => {
+    const sourceEvents = state.formattedEvents.length
+      ? [...state.formattedEvents].reverse()
+      : state.decisions;
+
+    const filteredEvents = sourceEvents.filter((ev) => {
       const evType = String(ev.event || "").toUpperCase();
       const dec = String(ev.decision || "").toUpperCase();
       const reason = String(ev.reason || "").toUpperCase();
       if (state.logFilter === "HIDE_NO_SETUP") {
-        return !(evType === "BAR_EVAL" && reason === "NO_SETUP");
+        if (evType === "BAR_EVAL" && reason === "NO_SETUP") return false;
+        if (
+          evType === "SWEEP_TICK" &&
+          (reason === "NO_SETUP" || reason === "ALREADY_EVALUATED")
+        ) {
+          return false;
+        }
+        return true;
       }
-      if (state.logFilter === "ORDERS_EXITS") {
+      if (state.logFilter === "ORDERS_CANCELS" || state.logFilter === "ORDERS_EXITS") {
         return (
           evType === "ORDER_EXEC" ||
           evType === "LIFECYCLE_ACTION" ||
           evType === "RECONCILE" ||
-          (evType === "BAR_EVAL" && dec === "ACCEPTED")
+          (evType === "BAR_EVAL" && dec === "ACCEPTED") ||
+          (evType === "SWEEP_TICK" && (reason.includes("ORDER_EXEC") || reason.includes("CANCEL(") || reason.includes("CLOSE(")))
         );
       }
       if (state.logFilter === "REJECTS") {
         return (
           evType === "RISK_REJECT" ||
           (evType === "ORDER_EXEC" && dec === "REJECTED") ||
-          (evType === "BAR_EVAL" && dec === "REJECTED" && reason !== "NO_SETUP")
+          (evType === "BAR_EVAL" && dec === "REJECTED" && reason !== "NO_SETUP") ||
+          (evType === "SWEEP_TICK" && (reason.includes("RISK_REJECT") || reason.includes("SCORE_BELOW_THRESHOLD") || reason.includes("SPIKE_BAR")))
         );
       }
       if (state.logFilter === "ERRORS") {
@@ -806,7 +877,8 @@
           evType === "STALE_FEED" ||
           evType === "ACCOUNT_MISMATCH_PAUSED" ||
           evType === "TRADING_DISABLED_PAUSED" ||
-          evType === "KILL_SWITCH"
+          evType === "KILL_SWITCH" ||
+          (evType === "SWEEP_TICK" && reason.includes("STALE_FEED"))
         );
       }
       return true;
@@ -819,7 +891,17 @@
       return;
     }
 
-    body.innerHTML = filteredEvents.slice(0, 80).map((ev) => {
+    body.innerHTML = filteredEvents.slice(0, 100).map((ev) => {
+      if (ev.text && ev.ts_utc) {
+        const dec = String(ev.decision || "SYSTEM").toUpperCase();
+        const rawEv = String(ev.event || "").toUpperCase();
+        const cls = rawEv === "SWEEP_DONE"
+          ? "info"
+          : (rawEv === "SWEEP_TICK"
+            ? _classifyConsoleLine(ev.text)
+            : (dec === "ACCEPTED" ? "accept" : (dec === "CLOSED" ? "warn" : (dec === "SYSTEM" ? "info" : "reject"))));
+        return `<div class="tm-console-line ${cls}">${esc(ev.text)}</div>`;
+      }
       const dec = String(ev.decision || "SYSTEM").toUpperCase();
       const rawEv = String(ev.event || ev.stage || "EVENT").toUpperCase();
       const pair = ev.pair && ev.pair !== "-" ? ev.pair : "SYSTEM";
