@@ -21,13 +21,14 @@
     decisions: [],
     consoleLines: [],
     consoleRawEvents: [],
+    consoleSummary: null,
     consoleLogPath: "logs/runner_console.log",
     acceptedToday: 0,
     rejectedToday: 0,
     totalMatched: 0,
     matrixFilter: "ALL",   // ALL | ACCEPT | WATCH | REJECT
     searchQuery: "",
-    logFilter: "ALL",      // ALL | ACCEPTED | REJECTED | CLOSED | SYSTEM
+    logFilter: "ALL",      // ALL | HIDE_NO_SETUP | ORDERS_EXITS | REJECTS | ERRORS
     swingTargetMs: 0,
     scalpTargetMs: 0,
     timerId: null,
@@ -282,14 +283,21 @@
             </div>
             <div class="tm-controls">
               <div class="tm-pill-group" role="group" aria-label="Filter console events">
-                <button type="button" class="tm-pill active" data-tm-log="ALL">ALL</button>
-                <button type="button" class="tm-pill" data-tm-log="ACCEPTED">ACCEPTED</button>
-                <button type="button" class="tm-pill" data-tm-log="REJECTED">REJECTED</button>
-                <button type="button" class="tm-pill" data-tm-log="CLOSED">CANCEL/EXIT</button>
-                <button type="button" class="tm-pill" data-tm-log="SYSTEM">SYSTEM</button>
+                <button type="button" class="tm-pill active" data-tm-log="ALL">All</button>
+                <button type="button" class="tm-pill" data-tm-log="HIDE_NO_SETUP">Hide NO_SETUP</button>
+                <button type="button" class="tm-pill" data-tm-log="ORDERS_EXITS">Orders &amp; Exits</button>
+                <button type="button" class="tm-pill" data-tm-log="REJECTS">Rejects</button>
+                <button type="button" class="tm-pill" data-tm-log="ERRORS">Errors</button>
               </div>
               <span class="tm-sub num" id="tmLogMeta">0 events</span>
             </div>
+          </div>
+          <div class="tm-status-strip" id="tmConsoleSummaryStrip" style="margin-bottom:10px;">
+            <span class="tm-chip info num" id="tmSumScans">SCANS: 0</span>
+            <span class="tm-chip ok num" id="tmSumOrders">ORDERS: 0</span>
+            <span class="tm-chip num" id="tmSumRiskRejects">RISK REJECTS: 0</span>
+            <span class="tm-chip num" id="tmSumErrors">ERRORS: 0</span>
+            <span class="tm-chip num" id="tmSumRejectReasons">REJECT REASONS: None</span>
           </div>
           <div class="tm-console" id="tmConsoleBody">
             <div class="tm-console-line muted">[INIT] Connecting to ADAM V7 event journal...</div>
@@ -322,7 +330,7 @@
         host.querySelectorAll("[data-tm-log]").forEach((b) =>
           b.classList.toggle("active", b === lBtn)
         );
-        await pollMonitorFeeds();
+        renderConsoleLog();
         return;
       }
 
@@ -423,7 +431,7 @@
     try {
       const [stResp, decResp, conResp] = await Promise.all([
         fetch("/api/state?t=" + Date.now(), { cache: "no-store" }),
-        fetch(`/api/decisions?filter=${encodeURIComponent(state.logFilter)}&limit=120&t=${Date.now()}`, { cache: "no-store" }),
+        fetch(`/api/decisions?filter=ALL&limit=300&t=${Date.now()}`, { cache: "no-store" }),
         fetch("/api/console?tail=200&t=" + Date.now(), { cache: "no-store" }),
       ]);
       if (stResp.ok) {
@@ -440,6 +448,7 @@
         const cJson = await conResp.json();
         state.consoleLines = Array.isArray(cJson.console_lines) ? cJson.console_lines : [];
         state.consoleRawEvents = Array.isArray(cJson.event_lines) ? cJson.event_lines : [];
+        state.consoleSummary = cJson.summary && typeof cJson.summary === "object" ? cJson.summary : null;
         if (cJson.console_log_path) state.consoleLogPath = String(cJson.console_log_path);
       }
       renderHeaderAndKpis();
@@ -728,17 +737,89 @@
       }
     }
 
+    const sum = state.consoleSummary || {};
+    const setSumChip = (id, text, cls) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.textContent = text;
+      el.className = `tm-chip num ${cls || ""}`.trim();
+    };
+    const scansCnt = Number(sum.scans || 0);
+    const noSetupCnt = Number(sum.no_setup || 0);
+    const belowCnt = Number(sum.score_below_threshold || 0);
+    const ordersPlaced = Number(sum.orders_placed ?? sum.orders ?? 0);
+    const ordersRej = Number(sum.orders_rejected || 0);
+    const riskRej = Number(sum.risk_rejects || 0);
+    const errCnt = Number(sum.errors || 0);
+    setSumChip("tmSumScans", `SCANS: ${scansCnt} (NO_SETUP ${noSetupCnt} · <70 ${belowCnt})`, "info");
+    setSumChip(
+      "tmSumOrders",
+      ordersRej > 0 ? `ORDERS: ${ordersPlaced} placed (${ordersRej} rej)` : `ORDERS: ${ordersPlaced}`,
+      ordersPlaced > 0 ? "ok" : "info"
+    );
+    setSumChip("tmSumRiskRejects", `RISK REJECTS: ${riskRej}`, riskRej > 0 ? "warn" : "info");
+    setSumChip("tmSumErrors", `ERRORS: ${errCnt}`, errCnt > 0 ? "bad" : "ok");
+
+    const rrMap = sum.reject_reasons && typeof sum.reject_reasons === "object" ? sum.reject_reasons : {};
+    const rrEntries = Object.entries(rrMap).slice(0, 4).map(([rsn, info]) => {
+      const cnt = typeof info === "object" && info !== null ? Number(info.count || 0) : Number(info || 0);
+      const pairs = typeof info === "object" && info !== null && Array.isArray(info.pairs) && info.pairs.length
+        ? ` (${info.pairs.join(",")})`
+        : "";
+      return `${rsn}=${cnt}${pairs}`;
+    });
+    setSumChip(
+      "tmSumRejectReasons",
+      rrEntries.length ? `TOP REJECTS: ${rrEntries.join(" · ")}` : "TOP REJECTS: None",
+      rrEntries.length ? "warn" : ""
+    );
+
     const body = document.getElementById("tmConsoleBody");
     const meta = document.getElementById("tmLogMeta");
     if (!body) return;
-    if (meta) meta.textContent = `${state.totalMatched} matching (${state.logFilter})`;
 
-    if (!state.decisions.length) {
+    const filteredEvents = state.decisions.filter((ev) => {
+      const evType = String(ev.event || "").toUpperCase();
+      const dec = String(ev.decision || "").toUpperCase();
+      const reason = String(ev.reason || "").toUpperCase();
+      if (state.logFilter === "HIDE_NO_SETUP") {
+        return !(evType === "BAR_EVAL" && reason === "NO_SETUP");
+      }
+      if (state.logFilter === "ORDERS_EXITS") {
+        return (
+          evType === "ORDER_EXEC" ||
+          evType === "LIFECYCLE_ACTION" ||
+          evType === "RECONCILE" ||
+          (evType === "BAR_EVAL" && dec === "ACCEPTED")
+        );
+      }
+      if (state.logFilter === "REJECTS") {
+        return (
+          evType === "RISK_REJECT" ||
+          (evType === "ORDER_EXEC" && dec === "REJECTED") ||
+          (evType === "BAR_EVAL" && dec === "REJECTED" && reason !== "NO_SETUP")
+        );
+      }
+      if (state.logFilter === "ERRORS") {
+        return (
+          evType === "ERROR" ||
+          evType === "STALE_FEED" ||
+          evType === "ACCOUNT_MISMATCH_PAUSED" ||
+          evType === "TRADING_DISABLED_PAUSED" ||
+          evType === "KILL_SWITCH"
+        );
+      }
+      return true;
+    });
+
+    if (meta) meta.textContent = `${filteredEvents.length} shown (${state.logFilter})`;
+
+    if (!filteredEvents.length) {
       body.innerHTML = `<div class="tm-console-line muted">[EMPTY] No logged events for filter "${esc(state.logFilter)}".</div>`;
       return;
     }
 
-    body.innerHTML = state.decisions.slice(0, 80).map((ev) => {
+    body.innerHTML = filteredEvents.slice(0, 80).map((ev) => {
       const dec = String(ev.decision || "SYSTEM").toUpperCase();
       const rawEv = String(ev.event || ev.stage || "EVENT").toUpperCase();
       const pair = ev.pair && ev.pair !== "-" ? ev.pair : "SYSTEM";

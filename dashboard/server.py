@@ -229,6 +229,106 @@ def _tail_lines(path: Path, limit: int) -> tuple[bool, list[str]]:
     return True, lines[-limit:]
 
 
+def _summarize_journal_since_startup(journal_path: Path) -> dict[str, Any]:
+    """Summarize scans, orders, rejections, and errors since the latest ``STARTUP`` event."""
+    empty_summary: dict[str, Any] = {
+        "startup_utc": None,
+        "scans": 0,
+        "no_setup": 0,
+        "score_below_threshold": 0,
+        "spike_bar": 0,
+        "order_plans": 0,
+        "orders": 0,
+        "orders_placed": 0,
+        "orders_rejected": 0,
+        "risk_rejects": 0,
+        "lifecycle_actions": 0,
+        "stale_feeds": 0,
+        "errors": 0,
+        "reject_reasons": {},
+    }
+    if not journal_path.exists() or not journal_path.is_file():
+        return empty_summary
+    try:
+        raw_lines = journal_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return empty_summary
+
+    events: list[dict[str, Any]] = []
+    last_startup_idx = 0
+    for ln in raw_lines[-8000:]:
+        stripped = ln.strip()
+        if not stripped:
+            continue
+        try:
+            item = json.loads(stripped)
+        except Exception:
+            continue
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("event") or "").strip().upper() == "STARTUP":
+            last_startup_idx = len(events)
+        events.append(item)
+
+    if not events:
+        return empty_summary
+
+    summary = dict(empty_summary)
+    reject_counts: dict[str, int] = {}
+    reject_pairs: dict[str, set[str]] = {}
+
+    def _record_reject(reason: str, pair_name: str) -> None:
+        key = reason or "UNKNOWN_REJECT"
+        reject_counts[key] = reject_counts.get(key, 0) + 1
+        if key not in reject_pairs:
+            reject_pairs[key] = set()
+        if pair_name and pair_name != "-":
+            reject_pairs[key].add(pair_name)
+
+    for ev in events[last_startup_idx:]:
+        ev_name = str(ev.get("event") or "").strip().upper()
+        det = ev.get("details") if isinstance(ev.get("details"), dict) else {}
+        pair_name = str(ev.get("pair") or "-")
+
+        if ev_name == "STARTUP":
+            summary["startup_utc"] = str(ev.get("ts_utc") or "") or None
+        elif ev_name == "BAR_EVAL":
+            summary["scans"] += 1
+            dk = str(det.get("decision_kind") or "").upper()
+            rsn = str(det.get("reason") or "").upper()
+            if dk == "ORDER_PLAN":
+                summary["order_plans"] += 1
+            elif rsn == "NO_SETUP":
+                summary["no_setup"] += 1
+            elif rsn == "SCORE_BELOW_THRESHOLD":
+                summary["score_below_threshold"] += 1
+            elif rsn == "SPIKE_BAR":
+                summary["spike_bar"] += 1
+        elif ev_name == "ORDER_EXEC":
+            summary["orders"] += 1
+            status = str(det.get("status") or "").upper()
+            if status == "REJECTED":
+                summary["orders_rejected"] += 1
+                _record_reject(str(det.get("reason") or "ORDER_EXEC_REJECTED"), pair_name)
+            else:
+                summary["orders_placed"] += 1
+        elif ev_name == "RISK_REJECT":
+            summary["risk_rejects"] += 1
+            _record_reject(str(det.get("reason") or "RISK_REJECT"), pair_name)
+        elif ev_name == "LIFECYCLE_ACTION":
+            summary["lifecycle_actions"] += 1
+        elif ev_name == "STALE_FEED":
+            summary["stale_feeds"] += 1
+        elif ev_name in {"ERROR", "ACCOUNT_MISMATCH_PAUSED", "TRADING_DISABLED_PAUSED"}:
+            summary["errors"] += 1
+
+    summary["reject_reasons"] = {
+        rsn: {"count": cnt, "pairs": sorted(reject_pairs.get(rsn, set()))}
+        for rsn, cnt in sorted(reject_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    }
+    return summary
+
+
 def _normalize_v7_event(item: dict[str, Any], today_utc: Any) -> tuple[str, bool, dict[str, Any]]:
     raw_event = str(item.get("event") or "").strip().upper()
     details = item.get("details") if isinstance(item.get("details"), dict) else {}
@@ -595,10 +695,11 @@ class DashboardSupervisor:
         }
 
     def get_console(self, *, tail: int = 200) -> dict[str, Any]:
-        """Tail ``logs/runner_console.log`` and ``logs/live_events.jsonl`` with secrets redacted."""
+        """Tail ``logs/runner_console.log`` and ``logs/live_events.jsonl`` with summary and redaction."""
         capped_tail = max(1, min(int(tail), 1000))
         console_exists, console_lines = _tail_lines(self.worker_log_path, capped_tail)
         events_exists, event_lines = _tail_lines(self.journal_path, capped_tail)
+        summary = _summarize_journal_since_startup(self.journal_path)
         return redact_secrets(
             {
                 "tail": capped_tail,
@@ -609,6 +710,7 @@ class DashboardSupervisor:
                 "events_log_path": str(self.journal_path),
                 "events_exists": events_exists,
                 "event_lines": event_lines,
+                "summary": summary,
             }
         )
 

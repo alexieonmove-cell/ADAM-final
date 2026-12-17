@@ -662,6 +662,9 @@ def test_terminal_monitor_page_wired_cleanly() -> None:
     assert "/api/decisions" in js_text
     assert "/api/console" in js_text
     assert "/api/state" in js_text
+    assert "reject_reasons" in js_text
+    assert "Hide NO_SETUP" in js_text
+    assert "Orders &amp; Exits" in js_text or "Orders & Exits" in js_text
     assert "next_scan_seconds" in js_text
     assert "esc(" in js_text
     assert "PS D:\\\\adam final" in js_text or "PS D:\\adam final" in js_text
@@ -987,6 +990,16 @@ def test_console_endpoint_tails_and_scrubs_secrets(
         assert "super-secret-console-key" not in dumped
         assert "another-secret-token" not in dumped
         assert "super-secret-oanda-key" not in dumped
+        summary = payload["summary"]
+        assert summary["scans"] == 1
+        assert summary["no_setup"] == 1
+        assert summary["orders"] == 1
+        assert summary["orders_placed"] == 1
+        assert summary["risk_rejects"] == 1
+        assert summary["lifecycle_actions"] == 1
+        assert summary["errors"] == 1
+        assert summary["reject_reasons"]["SPREAD_TOO_WIDE"]["count"] == 1
+        assert summary["reject_reasons"]["SPREAD_TOO_WIDE"]["pairs"] == ["NZD_USD"]
 
         # Share viewer can read /api/console with share token; unauthenticated remote gets 401
         tunnel_hdrs = {"Host": "share.trycloudflare.com", "CF-Connecting-IP": "198.51.100.9"}
