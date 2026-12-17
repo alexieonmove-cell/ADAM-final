@@ -4,7 +4,7 @@ data_source: oanda
 guards:
   weekend_no_new_utc: "19:30"   # Friday
   weekend_flat_utc: "20:45"     # Friday
-  max_basis_pips: 1.0
+  max_basis_pips: 2.0
 
 profile:
   atr_period: 14
