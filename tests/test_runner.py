@@ -30,6 +30,7 @@ from execution.mt5_worker import (
     TRADE_ACTION_DEAL,
     TRADE_ACTION_PENDING,
     TRADE_ACTION_REMOVE,
+    TRADE_ACTION_SLTP,
     TRADE_RETCODE_DONE,
     TRADE_RETCODE_DONE_PARTIAL,
     TRADE_RETCODE_PLACED,
@@ -51,6 +52,7 @@ from execution.runner import (
     RunnerConfig,
     RunnerLock,
     build_arg_parser,
+    build_effective_config,
     main,
     parse_args,
 )
@@ -309,6 +311,30 @@ class FakeMt5Backend:
                 order=order_ticket,
                 comment="Removed",
             )
+        if action == TRADE_ACTION_SLTP:
+            pos_ticket = int(request["position"])
+            for idx, pos in enumerate(self.positions):
+                if pos.ticket == pos_ticket:
+                    self.positions[idx] = FakePosition(
+                        ticket=pos.ticket,
+                        symbol=pos.symbol,
+                        type=pos.type,
+                        volume=pos.volume,
+                        price_open=pos.price_open,
+                        sl=float(request["sl"]),
+                        tp=float(request["tp"]),
+                        profit=pos.profit,
+                        swap=pos.swap,
+                        magic=pos.magic,
+                        comment=pos.comment,
+                        time=pos.time,
+                    )
+                    return FakeOrderSendResult(
+                        retcode=TRADE_RETCODE_DONE,
+                        order=pos_ticket,
+                        comment="Modified",
+                    )
+            return FakeOrderSendResult(retcode=TRADE_RETCODE_REJECT, comment="Position missing")
         return FakeOrderSendResult(retcode=TRADE_RETCODE_REJECT, comment="Unknown")
 
 
@@ -2254,6 +2280,238 @@ def test_sweep_heartbeat_stdout_events_and_secret_redaction(
     raw_jsonl = runner_cfg_rej.journal_path.read_text(encoding="utf-8")
     assert DUMMY_OANDA_KEY not in raw_jsonl
     assert DUMMY_MT5_PASSWORD not in raw_jsonl
+
+
+def test_stage1_auto_breakeven_on_t1_profit_idempotency_loss_guard_and_dry_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """When T1 closes and T2 is in profit, runner moves T2 SL to open +/- 0.2p once and logs BREAKEVEN_MOVE."""
+    cfg = _make_test_strategy_config(scalp_enabled=True, swing_enabled=False, scalp_window=24)
+    cfg_path = _write_yaml(tmp_path / "config.yaml", cfg)
+    bars, _, _ = _build_scalp_rejection_signal_series(BASE_TUE)
+    t_now = BASE_TUE + timedelta(hours=3)
+
+    # 1. Live happy path (LONG EUR_USD): T1 closes in profit -> T2 SL moves to open + 0.2p, TP preserved
+    backend = FakeMt5Backend()
+    backend.ticks["EURUSD"] = FakeTick(bid=1.10160, ask=1.10165)
+    t1_idea = TrackedIdea(
+        idea_id="EURUSD_sc_1765770000",
+        pair="EUR_USD",
+        mode="scalp",
+        setup="acceptance",
+        side="long",
+        edge="vah",
+        order_type="limit",
+        entry=1.10000,
+        stop=1.09850,
+        t1=1.10225,
+        t2=1.10450,
+        lot_t1=0.25,
+        lot_t2=0.25,
+        opened_bar_close_utc=t_now - timedelta(minutes=20),
+        bars_held=2,
+        bars_elapsed=0,
+        limit_ttl_bars=None,
+        t1_ticket=3101,
+        t2_ticket=3102,
+        status="OPEN",
+        risk_pct=0.25,
+    )
+    runner_cfg = _make_runner_config(tmp_path / "live", cfg_path, pairs=("EUR_USD",), mode="scalp")
+    StateStore(runner_cfg.state_path).save(
+        RuntimeState(
+            config_hash=compute_config_hash(build_effective_config(cfg, runner_cfg)[0]),
+            utc_day="2026-12-15",
+            utc_day_start_equity=10_000.0,
+            tracked_ideas={t1_idea.idea_id: t1_idea},
+        )
+    )
+    backend.positions = [
+        FakePosition(
+            ticket=3101,
+            symbol="EURUSD",
+            type=POSITION_TYPE_BUY,
+            volume=0.25,
+            price_open=1.10000,
+            sl=1.09850,
+            tp=1.10225,
+            magic=magic_for_mode("scalp"),
+            comment=encode_leg_comment(t1_idea.idea_id, "T1"),
+        ),
+        FakePosition(
+            ticket=3102,
+            symbol="EURUSD",
+            type=POSITION_TYPE_BUY,
+            volume=0.25,
+            price_open=1.10000,
+            sl=1.09850,
+            tp=1.10450,
+            magic=magic_for_mode("scalp"),
+            comment=encode_leg_comment(t1_idea.idea_id, "T2"),
+        ),
+    ]
+    clock = MutableFakeClock(t_now)
+    session = FakeOandaSession(bars, available_until=t_now + timedelta(hours=1))
+    runner = _make_runner(runner_cfg, cfg, backend, session, clock_fn=clock.now, sleep_fn=clock.sleep)
+    runner.startup(now_utc=t_now)
+    # While T1 is still open -> NO breakeven move yet
+    assert not any(r.get("action") == TRADE_ACTION_SLTP for r in backend.send_requests)
+    assert runner.state is not None
+    assert runner.state.tracked_ideas[t1_idea.idea_id].t2_breakeven_applied is False
+
+    # T1 hits TP offline (removed from positions), T2 remains open in profit (bid 1.10160 > 1.10000)
+    backend.positions = [p for p in backend.positions if p.ticket == 3102]
+    capsys.readouterr()
+    runner.run_mode_sweep("scalp", t_now + timedelta(minutes=5))
+    be_out = capsys.readouterr().out
+
+    sltp_sends = [r for r in backend.send_requests if r.get("action") == TRADE_ACTION_SLTP]
+    assert len(sltp_sends) == 1
+    assert sltp_sends[0]["position"] == 3102
+    assert isinstance(sltp_sends[0]["sl"], float)
+    assert isinstance(sltp_sends[0]["tp"], float)
+    assert sltp_sends[0]["sl"] == pytest.approx(1.10002)
+    assert sltp_sends[0]["tp"] == pytest.approx(1.10450)
+    assert backend.positions[0].sl == pytest.approx(1.10002)
+    assert backend.positions[0].tp == pytest.approx(1.10450)
+    assert "BREAKEVEN_MOVE" in be_out
+
+    events = _read_jsonl(runner_cfg.journal_path)
+    be_events = [e for e in events if e["event"] == "BREAKEVEN_MOVE"]
+    assert len(be_events) == 1
+    assert be_events[0]["details"]["ticket"] == 3102
+    assert be_events[0]["details"]["new_sl"] == pytest.approx(1.10002)
+    assert be_events[0]["details"]["status"] == "MODIFIED"
+
+    persisted = StateStore(runner_cfg.state_path).load()
+    assert persisted.tracked_ideas[t1_idea.idea_id].t2_breakeven_applied is True
+    assert persisted.tracked_ideas[t1_idea.idea_id].stop == pytest.approx(1.10002)
+
+    # Subsequent sweep MUST NOT resend SLTP modification
+    runner.run_mode_sweep("scalp", t_now + timedelta(minutes=10))
+    assert len([r for r in backend.send_requests if r.get("action") == TRADE_ACTION_SLTP]) == 1
+    assert len([e for e in _read_jsonl(runner_cfg.journal_path) if e["event"] == "BREAKEVEN_MOVE"]) == 1
+
+    # 2. Loss guard (SHORT USD_JPY): if T1 closed while T2 is currently at a loss (ask > open_price), skip until profitable
+    backend_s = FakeMt5Backend()
+    backend_s.symbols["USDJPY"] = FakeSymbolInfo(name="USDJPY", digits=3, point=0.001, trade_tick_size=0.001, trade_tick_value=0.67)
+    backend_s.ticks["USDJPY"] = FakeTick(bid=150.040, ask=150.050)  # losing for 150.000 short
+    short_idea = TrackedIdea(
+        idea_id="USDJPY_sc_1765770000",
+        pair="USD_JPY",
+        mode="scalp",
+        setup="rejection",
+        side="short",
+        edge="vah",
+        order_type="market",
+        entry=150.000,
+        stop=150.200,
+        t1=149.700,
+        t2=149.400,
+        lot_t1=0.0,
+        lot_t2=0.20,
+        opened_bar_close_utc=t_now - timedelta(minutes=15),
+        bars_held=1,
+        bars_elapsed=0,
+        limit_ttl_bars=None,
+        t1_ticket=None,
+        t2_ticket=4202,
+        status="OPEN",
+        risk_pct=0.125,
+    )
+    runner_cfg_s = _make_runner_config(tmp_path / "short_guard", cfg_path, pairs=("USD_JPY",), mode="scalp")
+    StateStore(runner_cfg_s.state_path).save(
+        RuntimeState(
+            config_hash=compute_config_hash(build_effective_config(cfg, runner_cfg_s)[0]),
+            utc_day="2026-12-15",
+            utc_day_start_equity=10_000.0,
+            tracked_ideas={short_idea.idea_id: short_idea},
+        )
+    )
+    backend_s.positions = [
+        FakePosition(
+            ticket=4202,
+            symbol="USDJPY",
+            type=POSITION_TYPE_SELL,
+            volume=0.20,
+            price_open=150.000,
+            sl=150.200,
+            tp=149.400,
+            magic=magic_for_mode("scalp"),
+            comment=encode_leg_comment(short_idea.idea_id, "T2"),
+        )
+    ]
+    runner_s = _make_runner(runner_cfg_s, cfg, backend_s, session, clock_fn=clock.now, sleep_fn=clock.sleep)
+    runner_s.startup(now_utc=t_now + timedelta(minutes=5))
+    assert [r for r in backend_s.send_requests if r.get("action") == TRADE_ACTION_SLTP] == []
+    assert backend_s.positions[0].sl == pytest.approx(150.200)
+    assert runner_s.state is not None and runner_s.state.tracked_ideas[short_idea.idea_id].t2_breakeven_applied is False
+
+    # Move USD_JPY into profit -> next sweep moves SL to 149.998 (open - 0.2 * 0.01)
+    backend_s.ticks["USDJPY"] = FakeTick(bid=149.840, ask=149.850)
+    runner_s.run_mode_sweep("scalp", t_now + timedelta(minutes=10))
+    assert backend_s.positions[0].sl == pytest.approx(149.998)
+    assert backend_s.positions[0].tp == pytest.approx(149.400)
+    assert runner_s.state.tracked_ideas[short_idea.idea_id].t2_breakeven_applied is True
+
+    # 3. --dry-run logs BREAKEVEN_MOVE without mutating MT5 or setting t2_breakeven_applied
+    backend_d = FakeMt5Backend()
+    backend_d.ticks["EURUSD"] = FakeTick(bid=1.10160, ask=1.10165)
+    dry_idea = TrackedIdea(
+        idea_id="EURUSD_sc_1765770999",
+        pair="EUR_USD",
+        mode="scalp",
+        setup="rejection",
+        side="long",
+        edge="val",
+        order_type="market",
+        entry=1.10000,
+        stop=1.09850,
+        t1=1.10225,
+        t2=1.10450,
+        lot_t1=0.0,
+        lot_t2=0.25,
+        opened_bar_close_utc=t_now - timedelta(minutes=15),
+        bars_held=1,
+        bars_elapsed=0,
+        limit_ttl_bars=None,
+        t1_ticket=None,
+        t2_ticket=5202,
+        status="OPEN",
+        risk_pct=0.125,
+    )
+    runner_cfg_d = _make_runner_config(tmp_path / "dry", cfg_path, pairs=("EUR_USD",), mode="scalp", dry_run=True)
+    StateStore(runner_cfg_d.state_path).save(
+        RuntimeState(
+            config_hash=compute_config_hash(build_effective_config(cfg, runner_cfg_d)[0]),
+            utc_day="2026-12-15",
+            utc_day_start_equity=10_000.0,
+            tracked_ideas={dry_idea.idea_id: dry_idea},
+        )
+    )
+    backend_d.positions = [
+        FakePosition(
+            ticket=5202,
+            symbol="EURUSD",
+            type=POSITION_TYPE_BUY,
+            volume=0.25,
+            price_open=1.10000,
+            sl=1.09850,
+            tp=1.10450,
+            magic=magic_for_mode("scalp"),
+            comment=encode_leg_comment(dry_idea.idea_id, "T2"),
+        )
+    ]
+    runner_d = _make_runner(runner_cfg_d, cfg, backend_d, session, clock_fn=clock.now, sleep_fn=clock.sleep)
+    runner_d.startup(now_utc=t_now + timedelta(minutes=5))
+    assert [r for r in backend_d.send_requests if r.get("action") == TRADE_ACTION_SLTP] == []
+    assert backend_d.positions[0].sl == pytest.approx(1.09850)
+    assert runner_d.state is not None and runner_d.state.tracked_ideas[dry_idea.idea_id].t2_breakeven_applied is False
+    dry_events = [e for e in _read_jsonl(runner_cfg_d.journal_path) if e["event"] == "BREAKEVEN_MOVE"]
+    assert len(dry_events) == 1
+    assert dry_events[0]["details"]["dry_run"] is True
+    assert dry_events[0]["details"]["status"] == "DRY_RUN"
+
 
 
 

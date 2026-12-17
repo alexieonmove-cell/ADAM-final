@@ -61,6 +61,7 @@ ORDER_TIME_GTC: int = 0
 
 TRADE_ACTION_DEAL: int = 1
 TRADE_ACTION_PENDING: int = 5
+TRADE_ACTION_SLTP: int = 6
 TRADE_ACTION_REMOVE: int = 8
 
 ORDER_TYPE_BUY: int = 0
@@ -448,6 +449,20 @@ class ActionResult:
     failed_tickets: tuple[int, ...]
     retcodes: tuple[tuple[int, int], ...]
     comments: tuple[tuple[int, str], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ModifyResult:
+    """Structured outcome from ``Mt5Worker.modify_position_sltp``."""
+
+    ticket: int
+    pair: str
+    status: Literal["MODIFIED", "NOOP", "REJECTED", "FAILED"]
+    sl: float
+    tp: float
+    retcode: int | None = None
+    reason: str | None = None
+    comment: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1938,6 +1953,178 @@ class Mt5Worker:
             comments=tuple(comments),
         )
 
+    @staticmethod
+    def _validate_modify_sl(
+        side: Side,
+        new_sl: float,
+        current_sl: float,
+        quote: Mt5Quote,
+        min_dist: float,
+    ) -> tuple[Literal["OK", "NOOP", "REJECTED"], str | None]:
+        if current_sl > 0.0:
+            if side == "long" and current_sl >= new_sl - EPS:
+                return ("NOOP", "SL_ALREADY_AT_OR_BETTER")
+            if side == "short" and current_sl <= new_sl + EPS:
+                return ("NOOP", "SL_ALREADY_AT_OR_BETTER")
+
+        if side == "long":
+            if new_sl >= quote.bid - EPS:
+                return ("REJECTED", "INVALID_SL_SIDE")
+            if (quote.bid - new_sl) + EPS < min_dist:
+                return ("REJECTED", "STOPS_LEVEL_TOO_CLOSE")
+        else:
+            if new_sl <= quote.ask + EPS:
+                return ("REJECTED", "INVALID_SL_SIDE")
+            if (new_sl - quote.ask) + EPS < min_dist:
+                return ("REJECTED", "STOPS_LEVEL_TOO_CLOSE")
+        return ("OK", None)
+
+    def modify_position_sltp(
+        self,
+        ticket: int,
+        pair: str,
+        new_sl: float,
+        existing_tp: float,
+    ) -> ModifyResult:
+        """Modify an open MT5 position's SL monotonically while explicitly preserving TP."""
+        clean_ticket = _require_positive_int(ticket, "ticket")
+        clean_pair = validate_pair(pair)
+        clean_sl = _require_positive_finite(new_sl, "new_sl")
+        clean_tp = _require_non_negative_finite(existing_tp, "existing_tp")
+
+        self.assert_trading_allowed()
+        backend = self._get_backend()
+        symbol = self.map_pair_to_symbol(clean_pair)
+
+        last_retcode = TRADE_RETCODE_REJECT
+        last_comment = ""
+        digits = 0
+        min_dist = 0.0
+        norm_sl = clean_sl
+        norm_tp = clean_tp
+
+        for attempt in range(self._max_send_attempts):
+            if attempt > 0:
+                if self._retry_delay_sec > 0:
+                    self._sleep_fn(self._retry_delay_sec)
+                self.ensure_connected()
+
+            info = backend.symbol_info(symbol)
+            if info is None:
+                if attempt == 0:
+                    raise Mt5SymbolError(f"MT5 symbol_info missing for {symbol!r}")
+            else:
+                digits = _require_non_negative_int(
+                    getattr(info, "digits", None), "symbol_info.digits"
+                )
+                point = _require_positive_finite(
+                    getattr(info, "point", None), "symbol_info.point"
+                )
+                stops_level = _require_non_negative_int(
+                    getattr(info, "trade_stops_level", 0), "symbol_info.trade_stops_level"
+                )
+                min_dist = stops_level * point
+                norm_sl = float(round(clean_sl, digits))
+                norm_tp = float(round(clean_tp, digits))
+
+            raw_positions = backend.positions_get(symbol=symbol)
+            if raw_positions is None:
+                raise Mt5ConnectionError(
+                    f"MT5 positions_get failed: {backend.last_error()!r}"
+                )
+            pos = next(
+                (p for p in raw_positions if int(getattr(p, "ticket", 0)) == clean_ticket),
+                None,
+            )
+            if pos is None:
+                return ModifyResult(
+                    ticket=clean_ticket,
+                    pair=clean_pair,
+                    status="REJECTED",
+                    sl=norm_sl,
+                    tp=norm_tp,
+                    reason="POSITION_NOT_FOUND",
+                )
+
+            pos_type = int(getattr(pos, "type", POSITION_TYPE_BUY))
+            side: Side = "long" if pos_type == POSITION_TYPE_BUY else "short"
+            current_sl = float(getattr(pos, "sl", 0.0))
+            quote = self.get_live_quote(clean_pair)
+
+            verdict, verdict_reason = self._validate_modify_sl(
+                side, norm_sl, current_sl, quote, min_dist
+            )
+            if verdict == "NOOP":
+                return ModifyResult(
+                    ticket=clean_ticket,
+                    pair=clean_pair,
+                    status="NOOP",
+                    sl=float(round(current_sl, digits)),
+                    tp=norm_tp,
+                    reason=verdict_reason,
+                )
+            if verdict == "REJECTED":
+                return ModifyResult(
+                    ticket=clean_ticket,
+                    pair=clean_pair,
+                    status="REJECTED",
+                    sl=norm_sl,
+                    tp=norm_tp,
+                    reason=verdict_reason,
+                )
+
+            request: dict[str, Any] = {
+                "action": TRADE_ACTION_SLTP,
+                "position": int(clean_ticket),
+                "symbol": symbol,
+                "sl": float(norm_sl),
+                "tp": float(norm_tp),
+                "magic": int(getattr(pos, "magic", self._config.magic_base)),
+            }
+            check_ok, check_code, check_msg = self._run_order_check(backend, request)
+            if not check_ok:
+                return ModifyResult(
+                    ticket=clean_ticket,
+                    pair=clean_pair,
+                    status="REJECTED",
+                    sl=norm_sl,
+                    tp=norm_tp,
+                    retcode=check_code,
+                    reason="ORDER_CHECK_FAILED",
+                    comment=check_msg,
+                )
+
+            res = backend.order_send(request)
+            if res is None:
+                last_retcode = TRADE_RETCODE_CONNECTION
+                last_comment = f"order_send returned None: {backend.last_error()!r}"
+                continue
+            last_retcode = int(getattr(res, "retcode", TRADE_RETCODE_REJECT))
+            last_comment = str(getattr(res, "comment", ""))
+            if last_retcode in _DEAL_SUCCESS_RETCODES:
+                return ModifyResult(
+                    ticket=clean_ticket,
+                    pair=clean_pair,
+                    status="MODIFIED",
+                    sl=norm_sl,
+                    tp=norm_tp,
+                    retcode=last_retcode,
+                    comment=last_comment,
+                )
+            if last_retcode not in TRANSIENT_RETCODES:
+                break
+
+        return ModifyResult(
+            ticket=clean_ticket,
+            pair=clean_pair,
+            status="FAILED",
+            sl=norm_sl,
+            tp=norm_tp,
+            retcode=last_retcode,
+            reason="SLTP_MODIFY_FAILED",
+            comment=last_comment,
+        )
+
 
 __all__ = [
     "ACCOUNT_TRADE_MODE_CONTEST",
@@ -1978,6 +2165,7 @@ __all__ = [
     "TRADE_ACTION_DEAL",
     "TRADE_ACTION_PENDING",
     "TRADE_ACTION_REMOVE",
+    "TRADE_ACTION_SLTP",
     "TRADE_RETCODE_CANCEL",
     "TRADE_RETCODE_CONNECTION",
     "TRADE_RETCODE_DONE",
@@ -1998,6 +2186,7 @@ __all__ = [
     "BrokerPendingOrder",
     "BrokerPosition",
     "ExecutionResult",
+    "ModifyResult",
     "Mt5Backend",
     "Mt5Config",
     "Mt5ConnectionError",

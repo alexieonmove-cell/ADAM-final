@@ -1169,3 +1169,69 @@ def test_reconcile_ticket_fallback_preserves_state_and_brief_magics() -> None:
     assert orphan.mode == "swing"
     assert orphan.risk_pct == pytest.approx(0.25)  # half of swing_pct=0.50 for 1 leg
 
+
+def test_tracked_idea_breakeven_flag_persistence_and_backward_compatibility(
+    tmp_path: Path,
+) -> None:
+    """t2_breakeven_applied persists cleanly and defaults to False for legacy state JSON files."""
+    idea = _make_tracked_idea(
+        "EURUSD_sc_legacy",
+        mode="scalp",
+        order_type="market",
+        limit_ttl_bars=None,
+        t1_ticket=None,
+        t2_ticket=9002,
+        lot_t1=0.0,
+        lot_t2=0.10,
+        status="OPEN",
+        risk_pct=0.125,
+    )
+    assert idea.t2_breakeven_applied is False
+
+    state_path = tmp_path / "runtime_state_117248676.json"
+    store = StateStore(state_path)
+    store.save(RuntimeState(tracked_ideas={idea.idea_id: idea}))
+    legacy_payload = json.loads(state_path.read_text(encoding="utf-8"))
+    # Simulate an existing V7 state file created before t2_breakeven_applied existed
+    assert legacy_payload["tracked_ideas"][idea.idea_id]["t2_breakeven_applied"] is False
+    legacy_payload["tracked_ideas"][idea.idea_id].pop("t2_breakeven_applied")
+    state_path.write_text(json.dumps(legacy_payload, indent=2), encoding="utf-8")
+
+    loaded_legacy = store.load()
+    assert loaded_legacy.tracked_ideas[idea.idea_id].t2_breakeven_applied is False
+
+    # Persisting t2_breakeven_applied=True survives save/load and reconciliation STILL_OPEN
+    updated_idea = TrackedIdea(
+        idea_id=idea.idea_id,
+        pair=idea.pair,
+        mode=idea.mode,
+        setup=idea.setup,
+        side=idea.side,
+        edge=idea.edge,
+        order_type=idea.order_type,
+        entry=idea.entry,
+        stop=1.10212,
+        t1=idea.t1,
+        t2=idea.t2,
+        lot_t1=0.0,
+        lot_t2=0.10,
+        opened_bar_close_utc=idea.opened_bar_close_utc,
+        bars_held=idea.bars_held,
+        bars_elapsed=idea.bars_elapsed,
+        limit_ttl_bars=None,
+        t1_ticket=None,
+        t2_ticket=9002,
+        status="OPEN",
+        risk_pct=0.125,
+        t2_breakeven_applied=True,
+    )
+    store.save(RuntimeState(tracked_ideas={idea.idea_id: updated_idea}))
+    reloaded = store.load()
+    assert reloaded.tracked_ideas[idea.idea_id].t2_breakeven_applied is True
+
+    pos_t2 = _broker_position(9002, idea.idea_id, "T2", sl=1.10212, tp=idea.t2)
+    reconciled, report = reconcile_with_broker(reloaded, [pos_t2], [], BASE_UTC)
+    assert report.unchanged_open == 1
+    assert reconciled.tracked_ideas[idea.idea_id].t2_breakeven_applied is True
+
+

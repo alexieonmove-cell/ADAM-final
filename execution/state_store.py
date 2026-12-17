@@ -202,6 +202,7 @@ class TrackedIdea:
     t2_ticket: int | None
     status: IdeaStatus
     risk_pct: float = 0.0
+    t2_breakeven_applied: bool = False
 
     def __post_init__(self) -> None:
         self.idea_id = _require_non_empty_str(self.idea_id, "idea_id")
@@ -240,6 +241,10 @@ class TrackedIdea:
             self.status, ("PENDING_LIMIT", "OPEN", "PARTIAL_FILL"), "status"
         )
         self.risk_pct = _require_finite(self.risk_pct, "risk_pct", minimum=0.0)
+        if not isinstance(self.t2_breakeven_applied, bool):
+            raise ValueError(
+                f"t2_breakeven_applied must be a bool, got {self.t2_breakeven_applied!r}"
+            )
 
 
 @dataclass(slots=True)
@@ -518,6 +523,7 @@ def _serialize_tracked_idea(idea: TrackedIdea) -> dict[str, Any]:
         "t2_ticket": idea.t2_ticket,
         "status": idea.status,
         "risk_pct": idea.risk_pct,
+        "t2_breakeven_applied": idea.t2_breakeven_applied,
     }
 
 
@@ -580,6 +586,7 @@ def _deserialize_tracked_idea(raw: Any, expected_id: str) -> TrackedIdea:
         t2_ticket=raw["t2_ticket"],
         status=raw["status"],
         risk_pct=raw.get("risk_pct", 0.0),
+        t2_breakeven_applied=raw.get("t2_breakeven_applied", False),
     )
 
 

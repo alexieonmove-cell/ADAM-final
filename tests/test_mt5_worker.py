@@ -48,6 +48,7 @@ from execution.mt5_worker import (
     TRADE_ACTION_DEAL,
     TRADE_ACTION_PENDING,
     TRADE_ACTION_REMOVE,
+    TRADE_ACTION_SLTP,
     TRADE_RETCODE_CONNECTION,
     TRADE_RETCODE_DONE,
     TRADE_RETCODE_DONE_PARTIAL,
@@ -63,6 +64,7 @@ from execution.mt5_worker import (
     BrokerPendingOrder,
     BrokerPosition,
     ExecutionResult,
+    ModifyResult,
     Mt5Config,
     Mt5ConnectionError,
     Mt5Quote,
@@ -360,6 +362,14 @@ class FakeMt5Backend:
             )
             self._apply_mutation(request, res)
             return res
+        if action == TRADE_ACTION_SLTP:
+            res = FakeOrderSendResult(
+                retcode=TRADE_RETCODE_DONE,
+                order=int(request["position"]),
+                comment="SLTP modified",
+            )
+            self._apply_mutation(request, res)
+            return res
         return FakeOrderSendResult(retcode=TRADE_RETCODE_REJECT, comment="Unknown action")
 
     def _apply_mutation(
@@ -409,6 +419,24 @@ class FakeMt5Backend:
         elif action == TRADE_ACTION_REMOVE:
             order_ticket = int(request["order"])
             self.orders = [o for o in self.orders if o.ticket != order_ticket]
+        elif action == TRADE_ACTION_SLTP:
+            pos_ticket = int(request["position"])
+            for idx, pos in enumerate(self.positions):
+                if pos.ticket == pos_ticket:
+                    self.positions[idx] = FakePosition(
+                        ticket=pos.ticket,
+                        symbol=pos.symbol,
+                        type=pos.type,
+                        volume=pos.volume,
+                        price_open=pos.price_open,
+                        sl=float(request["sl"]),
+                        tp=float(request["tp"]),
+                        profit=pos.profit,
+                        swap=pos.swap,
+                        magic=pos.magic,
+                        comment=pos.comment,
+                    )
+                    break
 
 
 @pytest.fixture(autouse=True)
@@ -1587,4 +1615,150 @@ def test_check_app_guard_and_reconnect_and_connected_login() -> None:
     worker.reconnect()
     assert backend.shutdown_calls == shutdowns_before + 1
     assert worker.connected_login == 50123456
+
+
+def test_modify_position_sltp_preserves_tp_digits_and_retries_transient_retcodes() -> None:
+    """modify_position_sltp normalizes SL/TP as floats, preserves TP, and retries transient errors."""
+    backend = FakeMt5Backend()
+    backend.symbols["EURUSD"] = FakeSymbolInfo(digits=5, point=0.00001, trade_stops_level=10)
+    backend.ticks["EURUSD"] = FakeTick(bid=1.10180, ask=1.10185)
+    backend.positions.append(
+        FakePosition(
+            ticket=5001,
+            symbol="EURUSD",
+            type=POSITION_TYPE_BUY,
+            volume=0.50,
+            price_open=1.10000,
+            sl=1.09800,
+            tp=1.10600,
+            magic=707002,
+            comment="V7:EURUSD_sc_1:T2",
+        )
+    )
+    sleeps: list[float] = []
+    worker = Mt5Worker(
+        Mt5Config(login=50123456, password=DUMMY_PASSWORD, server="MetaQuotes-Demo"),
+        backend=backend,
+        max_send_attempts=5,
+        retry_delay_sec=0.1,
+        sleep_fn=sleeps.append,
+    )
+    worker.connect()
+
+    # Transient retcodes 10004 (requote), 10012 (timeout), 10020 (price_changed), 10021 (price_off) -> then 10009 DONE
+    backend.send_outcomes = [
+        FakeOrderSendResult(retcode=TRADE_RETCODE_REQUOTE, comment="Requote"),
+        FakeOrderSendResult(retcode=TRADE_RETCODE_TIMEOUT, comment="Timeout"),
+        FakeOrderSendResult(retcode=TRADE_RETCODE_PRICE_CHANGED, comment="Price changed"),
+        FakeOrderSendResult(retcode=TRADE_RETCODE_PRICE_OFF, comment="Price off"),
+        FakeOrderSendResult(retcode=TRADE_RETCODE_DONE, order=5001, comment="Modified"),
+    ]
+    res = worker.modify_position_sltp(5001, "EUR_USD", 1.1000249, 1.1060012)
+    assert isinstance(res, ModifyResult)
+    assert res.status == "MODIFIED"
+    assert res.sl == pytest.approx(1.10002)
+    assert res.tp == pytest.approx(1.10600)
+    assert res.retcode == TRADE_RETCODE_DONE
+    assert len(backend.send_requests) == 5
+    assert len(backend.check_requests) == 5
+    assert sleeps == [0.1, 0.1, 0.1, 0.1]
+
+    sent = backend.send_requests[-1]
+    assert sent["action"] == TRADE_ACTION_SLTP
+    assert sent["position"] == 5001
+    assert isinstance(sent["sl"], float)
+    assert isinstance(sent["tp"], float)
+    assert sent["sl"] == pytest.approx(1.10002)
+    assert sent["tp"] == pytest.approx(1.10600)
+    assert backend.positions[0].sl == pytest.approx(1.10002)
+    assert backend.positions[0].tp == pytest.approx(1.10600)
+
+    # Connection error (10031) retries too
+    backend.positions[0].sl = 1.09800
+    backend.send_outcomes = [
+        FakeOrderSendResult(retcode=TRADE_RETCODE_CONNECTION, comment="Disconnected"),
+        FakeOrderSendResult(retcode=TRADE_RETCODE_DONE, order=5001, comment="Recovered"),
+    ]
+    res_conn = worker.modify_position_sltp(5001, "EUR_USD", 1.10002, 1.10600)
+    assert res_conn.status == "MODIFIED"
+
+
+def test_modify_position_sltp_stops_level_side_and_monotonic_guard() -> None:
+    """modify_position_sltp enforces stops_level, valid side vs Bid/Ask, and monotonic SL tightening."""
+    backend = FakeMt5Backend()
+    backend.symbols["EURUSD"] = FakeSymbolInfo(digits=5, point=0.00001, trade_stops_level=20)
+    backend.ticks["EURUSD"] = FakeTick(bid=1.10050, ask=1.10055)
+    backend.positions.append(
+        FakePosition(
+            ticket=6001,
+            symbol="EURUSD",
+            type=POSITION_TYPE_BUY,
+            volume=0.50,
+            price_open=1.10000,
+            sl=1.09900,
+            tp=1.10600,
+            magic=707002,
+        )
+    )
+    backend.symbols["USDJPY"] = FakeSymbolInfo(digits=3, point=0.001, trade_stops_level=20)
+    backend.ticks["USDJPY"] = FakeTick(bid=149.940, ask=149.950)
+    backend.positions.append(
+        FakePosition(
+            ticket=6002,
+            symbol="USDJPY",
+            type=POSITION_TYPE_SELL,
+            volume=0.50,
+            price_open=150.000,
+            sl=150.100,
+            tp=149.400,
+            magic=707002,
+        )
+    )
+
+    worker = Mt5Worker(
+        Mt5Config(login=50123456, password=DUMMY_PASSWORD, server="MetaQuotes-Demo"),
+        backend=backend,
+        retry_delay_sec=0.0,
+    )
+    worker.connect()
+
+    # 1. Long wrong side (new_sl >= bid) and stops_level violation (1.10050 - 1.10040 = 0.00010 < 0.00020)
+    bad_side = worker.modify_position_sltp(6001, "EUR_USD", 1.10060, 1.10600)
+    assert bad_side.status == "REJECTED"
+    bad_dist = worker.modify_position_sltp(6001, "EUR_USD", 1.10040, 1.10600)
+    assert bad_dist.status == "REJECTED"
+    assert bad_dist.reason == "STOPS_LEVEL_TOO_CLOSE"
+
+    # 2. Short wrong side (new_sl <= ask) and stops_level violation (149.960 - 149.950 = 0.010 < 0.020)
+    short_side = worker.modify_position_sltp(6002, "USD_JPY", 149.940, 149.400)
+    assert short_side.status == "REJECTED"
+    short_dist = worker.modify_position_sltp(6002, "USD_JPY", 149.960, 149.400)
+    assert short_dist.status == "REJECTED"
+    assert short_dist.reason == "STOPS_LEVEL_TOO_CLOSE"
+    assert backend.send_requests == []
+    assert backend.check_requests == []
+
+    # 3. Valid long BE tighten succeeds, then widening/duplicate SL becomes NOOP without sending
+    backend.ticks["EURUSD"] = FakeTick(bid=1.10100, ask=1.10105)
+    ok_long = worker.modify_position_sltp(6001, "EUR_USD", 1.10002, 1.10600)
+    assert ok_long.status == "MODIFIED"
+    assert len(backend.send_requests) == 1
+
+    noop_same = worker.modify_position_sltp(6001, "EUR_USD", 1.10002, 1.10600)
+    noop_widen = worker.modify_position_sltp(6001, "EUR_USD", 1.09950, 1.10600)
+    assert noop_same.status == "NOOP"
+    assert noop_widen.status == "NOOP"
+    assert backend.positions[0].sl == pytest.approx(1.10002)
+    assert len(backend.send_requests) == 1  # NOOP did not resend
+
+    # 4. Short monotonic guard: valid tighten to 149.998 succeeds, widening to 150.050 is NOOP
+    backend.ticks["USDJPY"] = FakeTick(bid=149.900, ask=149.910)
+    ok_short = worker.modify_position_sltp(6002, "USD_JPY", 149.998, 149.400)
+    assert ok_short.status == "MODIFIED"
+    assert backend.positions[1].sl == pytest.approx(149.998)
+    assert backend.positions[1].tp == pytest.approx(149.400)
+    noop_short_widen = worker.modify_position_sltp(6002, "USD_JPY", 150.050, 149.400)
+    assert noop_short_widen.status == "NOOP"
+    assert len(backend.send_requests) == 2
+
 

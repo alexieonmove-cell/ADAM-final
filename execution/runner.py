@@ -37,10 +37,12 @@ from core.types import (
 )
 from execution.mt5_worker import (
     ActionResult,
+    BrokerPosition,
     ExecutionResult,
     Mt5Backend,
     Mt5Config,
     Mt5ConnectionError,
+    Mt5Error,
     Mt5SafetyError,
     Mt5SymbolError,
     Mt5Worker,
@@ -115,6 +117,7 @@ VALID_EVENTS: frozenset[str] = frozenset(
         "RECONCILE",
         "BAR_EVAL",
         "LIFECYCLE_ACTION",
+        "BREAKEVEN_MOVE",
         "RISK_REJECT",
         "ORDER_EXEC",
         "SWEEP_TICK",
@@ -1245,6 +1248,7 @@ class LiveRunner:
             ts_utc=effective_now,
             details=_reconcile_summary_details(report),
         )
+        self._apply_t2_breakeven_if_eligible(effective_now, broker_positions)
 
         bootstrapped_bars: dict[str, int] = {}
         warmed_keys: list[str] = []
@@ -1628,6 +1632,154 @@ class LiveRunner:
             details=details,
         )
 
+    def _apply_t2_breakeven_if_eligible(
+        self,
+        now_utc: datetime,
+        broker_positions: Sequence[BrokerPosition],
+    ) -> bool:
+        """Move remaining leg ``T2`` SL to breakeven (+0.2p offset) when ``T1`` closed in profit."""
+        assert self._state is not None
+        pos_by_ticket = {pos.ticket: pos for pos in broker_positions}
+        state_changed = False
+
+        for idea_id, idea in list(self._state.tracked_ideas.items()):
+            if (
+                idea.status != "OPEN"
+                or idea.t1_ticket is not None
+                or idea.t2_ticket is None
+                or idea.t2_breakeven_applied
+            ):
+                continue
+
+            pos_t2 = pos_by_ticket.get(idea.t2_ticket)
+            if pos_t2 is None or pos_t2.open_price <= 0.0:
+                continue
+
+            try:
+                spec = self._resolve_symbol_spec(idea.pair, allow_default_fallback=True)
+                quote = self._mt5.get_live_quote(idea.pair)
+            except Mt5SafetyError:
+                raise
+            except (Mt5Error, ValueError) as exc:
+                self._log_error(
+                    "breakeven_quote",
+                    exc,
+                    ts_utc=now_utc,
+                    pair=idea.pair,
+                    mode=idea.mode,
+                )
+                continue
+
+            in_profit = (
+                quote.bid > pos_t2.open_price + 1e-12
+                if idea.side == "long"
+                else quote.ask < pos_t2.open_price - 1e-12
+            )
+            if not in_profit:
+                continue
+
+            be_offset = 0.2 * spec.pip_size
+            raw_be_sl = (
+                pos_t2.open_price + be_offset
+                if idea.side == "long"
+                else pos_t2.open_price - be_offset
+            )
+            existing_tp = pos_t2.tp if pos_t2.tp > 0.0 else idea.t2
+            price_digits = 3 if spec.pip_size >= 0.005 else 5
+
+            if self._runner_config.dry_run:
+                dry_sl = round(raw_be_sl, price_digits)
+                self._event_logger.log(
+                    "BREAKEVEN_MOVE",
+                    pair=idea.pair,
+                    mode=idea.mode,
+                    idea_id=idea.idea_id,
+                    ts_utc=now_utc,
+                    details={
+                        "ticket": idea.t2_ticket,
+                        "status": "DRY_RUN",
+                        "dry_run": True,
+                        "side": idea.side,
+                        "open_price": pos_t2.open_price,
+                        "old_sl": pos_t2.sl,
+                        "new_sl": dry_sl,
+                        "tp": existing_tp,
+                        "retcode": None,
+                        "reason": "DRY_RUN",
+                    },
+                )
+                self._emit_console(
+                    f"BREAKEVEN_MOVE {idea.pair} [{idea.mode}] ticket={idea.t2_ticket} "
+                    f"{pos_t2.sl} -> {dry_sl} tp={existing_tp} (DRY_RUN)",
+                    ts_utc=now_utc,
+                )
+                continue
+
+            try:
+                mod_res = self._mt5.modify_position_sltp(
+                    idea.t2_ticket,
+                    idea.pair,
+                    raw_be_sl,
+                    existing_tp,
+                )
+            except Mt5SafetyError:
+                raise
+            except (Mt5Error, ValueError) as exc:
+                self._log_error(
+                    "breakeven_modify",
+                    exc,
+                    ts_utc=now_utc,
+                    pair=idea.pair,
+                    mode=idea.mode,
+                )
+                continue
+
+            if mod_res.status in ("MODIFIED", "NOOP"):
+                updated_stop = mod_res.sl if mod_res.sl > 0.0 else idea.stop
+                self._state.tracked_ideas[idea_id] = replace(
+                    idea,
+                    stop=updated_stop,
+                    t2_breakeven_applied=True,
+                )
+                state_changed = True
+                self._event_logger.log(
+                    "BREAKEVEN_MOVE",
+                    pair=idea.pair,
+                    mode=idea.mode,
+                    idea_id=idea.idea_id,
+                    ts_utc=now_utc,
+                    details={
+                        "ticket": idea.t2_ticket,
+                        "status": mod_res.status,
+                        "dry_run": False,
+                        "side": idea.side,
+                        "open_price": pos_t2.open_price,
+                        "old_sl": pos_t2.sl,
+                        "new_sl": mod_res.sl,
+                        "tp": mod_res.tp,
+                        "retcode": mod_res.retcode,
+                        "reason": mod_res.reason,
+                    },
+                )
+                self._emit_console(
+                    f"BREAKEVEN_MOVE {idea.pair} [{idea.mode}] ticket={idea.t2_ticket} "
+                    f"{pos_t2.sl} -> {mod_res.sl} tp={mod_res.tp} ({mod_res.status})",
+                    ts_utc=now_utc,
+                )
+            else:
+                LOGGER.warning(
+                    "Auto-BE skipped/deferred for %s ticket=%s status=%s reason=%s retcode=%s",
+                    idea.idea_id,
+                    idea.t2_ticket,
+                    mod_res.status,
+                    mod_res.reason,
+                    mod_res.retcode,
+                )
+
+        if state_changed:
+            self._ensure_state_store().save(self._state)
+        return state_changed
+
     def _reconcile_and_roll(self, now_utc: datetime) -> None:
         assert self._state is not None
         broker_positions = self._mt5.get_managed_positions()
@@ -1648,6 +1800,7 @@ class LiveRunner:
                 ts_utc=now_utc,
                 details=_reconcile_summary_details(report),
             )
+        self._apply_t2_breakeven_if_eligible(now_utc, broker_positions)
         self._fetch_and_roll_account(self._state, now_utc)
 
     def _poll_pair_with_freshness(
