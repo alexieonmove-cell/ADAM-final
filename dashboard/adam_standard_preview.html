@@ -1,0 +1,4731 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" class="adam-standard">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ADAM V7 — Portfolio Overview</title>
+    <script src="adam-vendor.js"></script>
+
+    <style>
+        /* =========================================
+   ADAM — PREMIUM GLASS DESIGN SYSTEM
+   ========================================= */
+
+        :root {
+            --bg: #050505;
+            --text: #f5f5f7;
+            --muted: #9ba1ad;
+            --glass: rgba(255, 255, 255, .065);
+            --border: rgba(255, 255, 255, .17);
+            --highlight: rgba(255, 255, 255, .22);
+            --surface: rgba(255, 255, 255, .055);
+            --selected: rgba(67, 147, 255, .16);
+            --blue: #4393ff;
+            --green: #34c759;
+            --red: #ff5b57;
+            --grid: rgba(255, 255, 255, .07);
+            --radius: 22px;
+            --shadow: 0 16px 48px -8px rgba(0, 0, 0, .65);
+        }
+
+        html[data-theme="dark"] {
+            --bg: #050505;
+            --glass: rgba(255, 255, 255, .065);
+            --border: rgba(255, 255, 255, .17);
+            --highlight: rgba(255, 255, 255, .22);
+        }
+
+        html[data-theme="dark"] body::before {
+            background:
+                radial-gradient(ellipse at 15% 8%,
+                    rgba(170, 170, 175, .12),
+                    transparent 42%),
+                radial-gradient(ellipse at 85% 65%,
+                    rgba(140, 140, 145, .07),
+                    transparent 45%),
+                #050505;
+        }
+
+        /* Refined smoked-glass material */
+        html[data-theme="dark"] .glass {
+            background: linear-gradient(135deg,
+                    rgba(255, 255, 255, .085) 0%,
+                    rgba(255, 255, 255, .025) 48%,
+                    rgba(255, 255, 255, .04) 100%);
+
+            border: 1px solid rgba(255, 255, 255, .16);
+
+            backdrop-filter: blur(28px) saturate(110%);
+            -webkit-backdrop-filter: blur(28px) saturate(110%);
+
+            box-shadow:
+                inset 0 1px 0 rgba(255, 255, 255, .16),
+                inset 0 -1px 0 rgba(255, 255, 255, .03),
+                0 12px 32px rgba(0, 0, 0, .35);
+        }
+
+        html[data-theme="light"] {
+            --bg: #f4f6fb;
+            --text: #0f172a;
+            --muted: #64748b;
+            --glass: rgba(255, 255, 255, .72);
+            --border: rgba(255, 255, 255, .92);
+            --highlight: rgba(255, 255, 255, 1);
+            --surface: rgba(255, 255, 255, .62);
+            --selected: rgba(40, 100, 236, .11);
+            --blue: #2563eb;
+            --green: #15803d;
+            --red: #dc2626;
+            --grid: rgba(0, 0, 0, .055);
+            --shadow: 0 16px 42px -10px rgba(24, 38, 75, .09);
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            min-height: 100vh;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+            font-variant-numeric: tabular-nums;
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+            background: var(--bg);
+            color: var(--text);
+            transition: background .35s cubic-bezier(.16, 1, .3, 1), color .3s;
+        }
+
+        body::before {
+            content: "";
+            position: fixed;
+            inset: 0;
+            z-index: -1;
+            background:
+                radial-gradient(ellipse at 5% 15%,
+                    rgba(90, 110, 160, .16),
+                    transparent 40%),
+                radial-gradient(ellipse at 75% 0%,
+                    rgba(50, 85, 145, .14),
+                    transparent 45%),
+                radial-gradient(ellipse at 90% 95%,
+                    rgba(75, 85, 115, .10),
+                    transparent 45%);
+            pointer-events: none;
+        }
+
+        html[data-theme="light"] body::before {
+            background:
+                radial-gradient(ellipse at 12% 8%,
+                    #ffffff 0%,
+                    rgba(255, 255, 255, .8) 45%,
+                    transparent 75%),
+                radial-gradient(ellipse at 82% 25%,
+                    rgba(195, 215, 255, .45),
+                    transparent 55%),
+                radial-gradient(ellipse at 10% 90%,
+                    rgba(205, 225, 255, .35),
+                    transparent 48%);
+        }
+
+        button {
+            color: inherit;
+            font: inherit;
+            cursor: pointer;
+        }
+
+        button:focus-visible {
+            outline: 2px solid var(--blue);
+            outline-offset: 3px;
+        }
+
+        .glass {
+            position: relative;
+            background: linear-gradient(145deg,
+                    var(--glass),
+                    transparent 140%);
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            backdrop-filter: blur(28px) saturate(135%);
+            -webkit-backdrop-filter: blur(28px) saturate(135%);
+            box-shadow:
+                inset 0 1px 0 var(--highlight),
+                inset 0 0 0 1px rgba(255, 255, 255, .025),
+                var(--shadow);
+            transition: border-color .25s, box-shadow .25s, transform .2s;
+        }
+
+        @supports not (backdrop-filter: blur(1px)) {
+            .glass {
+                background: var(--bg);
+            }
+        }
+
+        /* Directional glass reflections */
+        .glass::before {
+            content: "";
+            position: absolute;
+            inset: 0;
+            border-radius: inherit;
+            background: linear-gradient(125deg,
+                    rgba(255, 255, 255, .10),
+                    transparent 36%,
+                    transparent 75%,
+                    rgba(255, 255, 255, .025));
+            opacity: .65;
+            pointer-events: none;
+        }
+
+        .muted {
+            color: var(--muted);
+        }
+
+        .positive {
+            color: var(--green);
+        }
+
+        .negative {
+            color: var(--red);
+        }
+
+        h2 {
+            font-weight: 550;
+            font-size: 20px;
+            letter-spacing: -.5px;
+        }
+
+        small {
+            font-size: 12px;
+        }
+
+
+        /* =========================================
+   APPLICATION SHELL
+   ========================================= */
+
+        .app {
+            display: grid;
+            grid-template-columns: 216px minmax(0, 1fr);
+            min-height: 100vh;
+            padding: 22px;
+            gap: 24px;
+        }
+
+        .sidebar {
+            display: flex;
+            flex-direction: column;
+            padding: 24px 14px;
+            height: calc(100vh - 44px);
+            position: sticky;
+            top: 22px;
+        }
+
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 13px;
+            padding: 8px 12px 36px;
+        }
+
+        .brand-mark {
+            width: 30px;
+            height: 30px;
+        }
+
+        .brand-name {
+            font-size: 25px;
+            font-weight: 500;
+            letter-spacing: 5px;
+        }
+
+        .nav {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .nav button,
+        .mode button {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            background: transparent;
+            border: 1px solid transparent;
+            border-radius: 12px;
+            width: 100%;
+            padding: 13px 14px;
+            text-align: left;
+            font-size: 14px;
+            transition: all .18s;
+        }
+
+        .nav button:hover,
+        .mode button:hover {
+            background: var(--surface);
+        }
+
+        /* Refined selection material */
+        .nav button.active,
+        .mode button.active {
+            background: linear-gradient(125deg,
+                    rgba(255, 255, 255, .10),
+                    rgba(65, 130, 235, .12));
+            border-color: var(--border);
+            box-shadow:
+                inset 0 1px 0 rgba(255, 255, 255, .12),
+                0 3px 12px rgba(0, 0, 0, .12);
+        }
+
+        .icon {
+            width: 21px;
+            height: 21px;
+            stroke: currentColor;
+            fill: none;
+            stroke-width: 1.6;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+            flex-shrink: 0;
+        }
+
+        .mode {
+            margin-top: auto;
+            border-top: 1px solid var(--border);
+            padding-top: 16px;
+        }
+
+        .mode-label {
+            padding: 0 14px 10px;
+            font-size: 11px;
+            color: var(--muted);
+            letter-spacing: 1px;
+            text-transform: uppercase;
+        }
+
+        .workspace {
+            min-width: 0;
+        }
+
+        .topbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            min-height: 54px;
+            margin-bottom: 20px;
+            gap: 14px;
+        }
+
+        .page-title {
+            font-size: 29px;
+            font-weight: 550;
+            letter-spacing: -1px;
+        }
+
+        .top-actions {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .status-pill {
+            padding: 10px 15px;
+            border-radius: 30px;
+            font-size: 12px;
+            border: 1px solid var(--border);
+            background: var(--surface);
+        }
+
+        .theme-switch {
+            display: flex;
+            padding: 4px;
+            gap: 3px;
+            border-radius: 30px;
+            border: 1px solid var(--border);
+            background: var(--surface);
+        }
+
+        .theme-switch button {
+            border: none;
+            background: transparent;
+            border-radius: 24px;
+            padding: 6px 12px;
+            display: grid;
+            place-items: center;
+        }
+
+        .theme-switch button.selected {
+            background: var(--selected);
+        }
+
+        .profile {
+            border-radius: 50%;
+            border: 1px solid var(--border);
+            background: var(--surface);
+            width: 40px;
+            height: 40px;
+            display: grid;
+            place-items: center;
+        }
+
+
+        /* =========================================
+   ADAM — UNIFIED WIDGET LAYOUT & OBSIDIAN DESIGN SYSTEM (CANONICAL)
+   ========================================= */
+
+        .adam-standard {
+            --layout-gap: 16px;
+            --page-padding: clamp(16px, 1.6vw, 30px);
+
+            width: 100%;
+            min-width: 0;
+            min-height: 100dvh;
+            box-sizing: border-box;
+        }
+
+        .adam-standard *,
+        .adam-standard *::before,
+        .adam-standard *::after {
+            box-sizing: border-box;
+        }
+
+        .adam-page {
+            width: 100%;
+            min-width: 0;
+            padding: var(--page-padding);
+        }
+
+        .adam-grid {
+            display: grid;
+            grid-template-columns: repeat(12, minmax(0, 1fr));
+            grid-auto-rows: auto;
+            align-items: stretch;
+            gap: var(--layout-gap);
+            min-width: 0;
+        }
+
+        .adam-grid>* {
+            min-width: 0;
+            max-width: 100%;
+            height: auto;
+            align-self: stretch;
+        }
+
+        .span-12 {
+            grid-column: span 12;
+        }
+
+        .span-8 {
+            grid-column: span 8;
+        }
+
+        .span-7 {
+            grid-column: span 7;
+        }
+
+        .span-6 {
+            grid-column: span 6;
+        }
+
+        .span-5 {
+            grid-column: span 5;
+        }
+
+        .span-4 {
+            grid-column: span 4;
+        }
+
+        .span-3 {
+            grid-column: span 3;
+        }
+
+        /* Canonical widget container */
+
+        .adam-widget {
+            position: relative;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+
+            min-width: 0;
+            min-height: 0;
+            max-width: 100%;
+
+            padding: clamp(16px, 1.3vw, 24px);
+            border-radius: 22px;
+
+            isolation: isolate;
+        }
+
+        .adam-widget-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+            min-width: 0;
+        }
+
+        .adam-widget-body {
+            flex: 1 1 auto;
+            min-width: 0;
+            min-height: 0;
+        }
+
+        /* Explicit Overview layout */
+
+        .adam-overview-grid {
+            display: grid;
+            grid-template-columns: repeat(12, minmax(0, 1fr));
+            grid-template-areas:
+                "equity equity equity equity equity equity equity markets markets markets markets markets"
+                "radar radar radar exposure exposure exposure drawdown drawdown drawdown watch watch watch"
+                "activity activity activity activity activity activity activity activity activity activity activity activity";
+            gap: var(--layout-gap);
+            align-items: stretch;
+        }
+
+        .widget-equity {
+            grid-area: equity;
+        }
+
+        .widget-markets {
+            grid-area: markets;
+        }
+
+        .widget-radar {
+            grid-area: radar;
+        }
+
+        .widget-exposure {
+            grid-area: exposure;
+        }
+
+        .widget-drawdown {
+            grid-area: drawdown;
+        }
+
+        .widget-watch {
+            grid-area: watch;
+        }
+
+        .widget-activity {
+            grid-area: activity;
+        }
+
+        .widget-equity,
+        .widget-markets {
+            min-height: 360px;
+        }
+
+        .widget-radar,
+        .widget-exposure,
+        .widget-drawdown,
+        .widget-watch {
+            min-height: 250px;
+        }
+
+        /* Dedicated chart sizing */
+
+        .adam-chart {
+            position: relative;
+            width: 100%;
+            height: clamp(220px, 27vh, 420px);
+            min-width: 0;
+        }
+
+        .adam-mini-chart {
+            width: 100%;
+            height: 160px;
+            min-width: 0;
+        }
+
+        .adam-gauge {
+            width: 100%;
+            height: 170px;
+        }
+
+        .adam-exposure-chart {
+            display: grid;
+            grid-template-columns: minmax(80px, 1fr) minmax(0, 1fr);
+            align-items: center;
+            gap: 12px;
+        }
+
+        .adam-exposure-chart svg {
+            display: block;
+            width: 100%;
+            max-width: 160px;
+            height: auto;
+            margin-inline: auto;
+        }
+
+        /* Tables */
+
+        .adam-table-scroll {
+            width: 100%;
+            max-width: 100%;
+            overflow-x: auto;
+            min-width: 0;
+        }
+
+        .adam-table-scroll table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+
+        .adam-table-scroll th,
+        .adam-table-scroll td {
+            padding: 12px;
+        }
+
+        /* Long information must wrap */
+
+        .adam-widget p,
+        .adam-widget-description {
+            overflow-wrap: anywhere;
+        }
+
+        /* ADAM — Obsidian Design System */
+
+        .adam-standard {
+            color-scheme: dark;
+
+            --canvas: #000000;
+            --surface: rgba(15, 15, 18, 0.78);
+            --surface-hover: rgba(23, 23, 28, 0.88);
+            --text-primary: #f7f7fa;
+            --text-secondary: #a1a1aa;
+            --edge: rgba(255, 255, 255, 0.13);
+            --reflection: rgba(255, 255, 255, 0.13);
+
+            --accent: #599cff;
+            --accent-soft: rgba(89, 156, 255, 0.13);
+            --positive: #34d399;
+            --negative: #fb5475;
+
+            background: var(--canvas);
+            color: var(--text-primary);
+
+            font-family:
+                Inter,
+                -apple-system,
+                BlinkMacSystemFont,
+                "Segoe UI",
+                sans-serif;
+
+            -webkit-font-smoothing: antialiased;
+            font-feature-settings: "tnum";
+        }
+
+        /* Premium light mode */
+
+        .adam-standard[data-theme="light"] {
+            color-scheme: light;
+
+            --canvas: #f5f5f7;
+            --surface: rgba(255, 255, 255, 0.78);
+            --surface-hover: rgba(255, 255, 255, 0.96);
+            --text-primary: #171719;
+            --text-secondary: #67676f;
+            --edge: rgba(0, 0, 0, 0.10);
+            --reflection: rgba(255, 255, 255, 0.6);
+            --accent: #1769dc;
+            --accent-soft: rgba(23, 105, 220, 0.09);
+            --positive: #087e55;
+            --negative: #c82d4b;
+        }
+
+        /* Multilayer glass */
+
+        .adam-standard .adam-widget {
+            background:
+                linear-gradient(150deg,
+                    rgba(125, 139, 160, 0.07),
+                    transparent 38%),
+                var(--surface);
+
+            border: 1px solid var(--edge);
+
+            box-shadow:
+                inset 0 1px 0 var(--reflection),
+                inset 1px 0 0 rgba(255, 255, 255, 0.035),
+                0 8px 24px rgba(0, 0, 0, 0.14);
+
+            transition:
+                border-color 220ms ease,
+                background-color 220ms ease,
+                box-shadow 220ms ease;
+        }
+
+        /* Reflective glass edge */
+
+        .adam-standard .adam-widget::before {
+            content: "";
+            position: absolute;
+            inset: 0;
+            border-radius: inherit;
+            pointer-events: none;
+
+            background: linear-gradient(135deg,
+                    rgba(255, 255, 255, 0.19),
+                    transparent 22%,
+                    transparent 74%,
+                    rgba(255, 255, 255, 0.045));
+
+            padding: 1px;
+
+            -webkit-mask:
+                linear-gradient(#fff 0 0) content-box,
+                linear-gradient(#fff 0 0);
+
+            -webkit-mask-composite: xor;
+            mask-composite: exclude;
+        }
+
+        /* Interactive specular reflection */
+
+        .adam-standard .adam-widget::after {
+            content: "";
+            position: absolute;
+            inset: 0;
+            border-radius: inherit;
+            z-index: -1;
+            pointer-events: none;
+
+            background: radial-gradient(280px circle at var(--light-x, 50%) var(--light-y, 0%),
+                    rgba(158, 190, 255, 0.10),
+                    transparent 75%);
+
+            opacity: 0;
+            transition: opacity 220ms ease;
+        }
+
+        @media (hover: hover) {
+            .adam-standard .adam-widget:hover {
+                border-color: rgba(141, 177, 232, 0.40);
+
+                box-shadow:
+                    inset 0 1px 0 rgba(255, 255, 255, 0.17),
+                    0 0 22px rgba(70, 130, 255, 0.075);
+            }
+
+            .adam-standard .adam-widget:hover::after {
+                opacity: 1;
+            }
+        }
+
+        /* Floating glass controls */
+
+        .adam-standard .adam-glass-control {
+            background: var(--surface);
+            border: 1px solid var(--edge);
+            border-radius: 12px;
+            color: var(--text-primary);
+            padding: 8px 14px;
+
+            transition:
+                background 180ms ease,
+                border-color 180ms ease,
+                transform 180ms ease;
+        }
+
+        .adam-standard .adam-glass-control:hover {
+            background: var(--surface-hover);
+            border-color: var(--accent);
+        }
+
+        .adam-standard .adam-glass-control:active {
+            transform: scale(0.97);
+        }
+
+        .adam-standard [aria-selected="true"],
+        .adam-standard .adam-glass-control.is-active {
+            color: var(--accent);
+            background: var(--accent-soft);
+            border-color: rgba(89, 156, 255, 0.35);
+            box-shadow: inset 0 1px 0 var(--reflection);
+        }
+
+        /* Genuine backdrop blur for floating elements */
+
+        .adam-standard .adam-floating-glass {
+            background: var(--surface);
+            border: 1px solid var(--edge);
+            backdrop-filter: blur(30px) saturate(145%);
+            -webkit-backdrop-filter: blur(30px) saturate(145%);
+
+            box-shadow:
+                inset 0 1px 0 var(--reflection),
+                0 24px 70px rgba(0, 0, 0, 0.35);
+        }
+
+        /* Typography */
+
+        .adam-metric {
+            font-size: clamp(28px, 2.6vw, 48px);
+            line-height: 1.1;
+            font-weight: 600;
+            letter-spacing: -0.045em;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .adam-muted {
+            color: var(--text-secondary);
+        }
+
+        .adam-positive {
+            color: var(--positive);
+        }
+
+        .adam-negative {
+            color: var(--negative);
+        }
+
+        .adam-standard :focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: 4px;
+        }
+
+        /* Premium scrollbar */
+
+        .adam-standard * {
+            scrollbar-width: thin;
+            scrollbar-color: #414147 transparent;
+        }
+
+        .panel {
+            min-width: 0;
+            animation: appear .45s ease both;
+        }
+
+        @keyframes appear {
+            from {
+                opacity: 0;
+                transform: translateY(9px);
+            }
+
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+
+        /* Floating navigation */
+
+        .adam-floating-sidebar {
+            position: fixed;
+            top: 16px;
+            bottom: 16px;
+            left: 12px;
+            width: 250px;
+            z-index: 1000;
+
+            border-radius: 24px;
+            padding: 14px;
+
+            transform: translateX(calc(-100% - 20px));
+            visibility: hidden;
+            pointer-events: none;
+
+            transition:
+                transform 350ms cubic-bezier(0.22, 1, 0.36, 1),
+                visibility 350ms;
+        }
+
+        body.adam-nav-open .adam-floating-sidebar,
+        .adam-floating-sidebar.is-open,
+        .adam-floating-sidebar:focus-within {
+            transform: translateX(0);
+            visibility: visible;
+            pointer-events: auto;
+        }
+
+        .adam-nav-item {
+            position: relative;
+            padding: 12px 14px;
+            border-radius: 12px;
+
+            transition:
+                color 180ms ease,
+                background 180ms ease;
+        }
+
+        .adam-nav-item:hover {
+            background: var(--accent-soft);
+        }
+
+        .adam-nav-item[aria-current="page"] {
+            background: var(--accent-soft);
+            color: var(--accent);
+        }
+
+        .adam-nav-item[aria-current="page"]::before {
+            content: "";
+            position: absolute;
+            left: 0;
+            top: 25%;
+            height: 50%;
+            width: 3px;
+            border-radius: 3px;
+            background: var(--accent);
+            box-shadow: 0 0 12px var(--accent);
+        }
+
+        /* Actual live-status indicator */
+
+        .adam-live-indicator[data-status="live"] {
+            position: relative;
+            display: inline-block;
+
+            width: 7px;
+            height: 7px;
+
+            border-radius: 50%;
+            background: var(--positive);
+        }
+
+        .adam-live-indicator[data-status="live"]::after {
+            content: "";
+            position: absolute;
+            inset: -4px;
+            border-radius: inherit;
+            border: 1px solid var(--positive);
+
+            animation: adam-live-pulse 2s ease-out infinite;
+        }
+
+        @keyframes adam-live-pulse {
+            0% {
+                transform: scale(0.7);
+                opacity: 0.8;
+            }
+
+            100% {
+                transform: scale(1.8);
+                opacity: 0;
+            }
+        }
+
+        /* Respect accessibility preferences */
+
+        @media (prefers-reduced-motion: reduce) {
+
+            .adam-standard .adam-widget,
+            .adam-standard .adam-glass-control,
+            .adam-standard .adam-floating-sidebar {
+                transition: none;
+            }
+
+            .adam-standard .adam-live-indicator::after {
+                animation: none;
+            }
+        }
+
+        /* =========================================
+   EQUITY CHART
+   ========================================= */
+
+        .equity-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            flex-wrap: wrap;
+            gap: 12px;
+        }
+
+        .equity-value {
+            font-size: clamp(37px, 3vw, 54px);
+            font-weight: 600;
+            letter-spacing: -2px;
+            margin: 7px 0;
+        }
+
+        .period-selector {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 3px;
+            padding: 4px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+        }
+
+        .period-selector button {
+            background: transparent;
+            border: none;
+            font-size: 12px;
+            border-radius: 12px;
+            padding: 7px 11px;
+        }
+
+        .period-selector button.active {
+            background: var(--selected);
+            color: var(--blue);
+        }
+
+        .chart-wrap {
+            margin-top: 22px;
+            position: relative;
+        }
+
+        #equityChart {
+            width: 100%;
+            height: auto;
+            display: block;
+            overflow: visible;
+        }
+
+        .tooltip {
+            position: absolute;
+            display: none;
+            padding: 10px 14px;
+            border: 1px solid var(--border);
+            background: var(--bg);
+            color: var(--text);
+            border-radius: 12px;
+            font-size: 13px;
+            box-shadow: var(--shadow);
+            pointer-events: none;
+            z-index: 5;
+        }
+
+
+        /* =========================================
+   MARKET OVERVIEW
+   ========================================= */
+
+        .market-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            margin-top: 14px;
+            gap: 8px;
+        }
+
+        .market-tile {
+            background: rgba(255, 255, 255, 0.035);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 10px;
+            padding: 8px 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            transition:
+                background .2s ease,
+                transform .2s ease,
+                border-color .2s ease;
+        }
+
+        .market-tile:hover {
+            border-color: rgba(0, 113, 227, 0.5);
+            transform: translateY(-1px);
+            background: rgba(255, 255, 255, 0.06);
+        }
+
+        .market-tile-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .market-pair {
+            font-size: 12.5px;
+            font-weight: 700;
+            color: #ffffff !important;
+            letter-spacing: 0.2px;
+        }
+
+        .market-tile-body {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .market-price {
+            font-size: 13.5px;
+            font-weight: 700;
+            font-family: 'SF Mono', ui-monospace, Menlo, monospace;
+            color: #f5f5f7 !important;
+            letter-spacing: 0.3px;
+            transition: color 0.3s ease;
+        }
+
+        .market-change {
+            font-size: 10.5px;
+            font-weight: 600;
+            padding: 1px 5px;
+            border-radius: 4px;
+        }
+
+        .market-change.positive {
+            background: rgba(52, 199, 89, 0.12);
+            color: #34c759 !important;
+            border: 1px solid rgba(52, 199, 89, 0.25);
+        }
+
+        .market-change.negative {
+            background: rgba(255, 69, 58, 0.12);
+            color: #ff453a !important;
+            border: 1px solid rgba(255, 69, 58, 0.25);
+        }
+
+        .market-trend-tag {
+            font-size: 9.5px;
+            font-weight: 700;
+            letter-spacing: 0.4px;
+            text-transform: uppercase;
+        }
+
+        .market-trend-tag.trend-up {
+            color: #34c759 !important;
+        }
+
+        .market-trend-tag.trend-down {
+            color: #ff453a !important;
+        }
+
+        @keyframes tickUpAnim {
+            0% {
+                background: rgba(52, 199, 89, 0.35);
+                border-color: rgba(52, 199, 89, 0.9);
+            }
+
+            100% {
+                background: var(--surface);
+                border-color: var(--border);
+            }
+        }
+
+        @keyframes tickDownAnim {
+            0% {
+                background: rgba(255, 69, 58, 0.35);
+                border-color: rgba(255, 69, 58, 0.9);
+            }
+
+            100% {
+                background: var(--surface);
+                border-color: var(--border);
+            }
+        }
+
+        .market-tile.tick-up {
+            animation: tickUpAnim 0.7s ease-out;
+        }
+
+        .market-tile.tick-down {
+            animation: tickDownAnim 0.7s ease-out;
+        }
+
+        .market-price.tick-up-text {
+            color: #34c759 !important;
+            text-shadow: 0 0 8px rgba(52, 199, 89, 0.8);
+            transition: color 0.3s ease;
+        }
+
+        .market-price.tick-down-text {
+            color: #ff453a !important;
+            text-shadow: 0 0 8px rgba(255, 69, 58, 0.8);
+            transition: color 0.3s ease;
+        }
+
+        .market-tile.sweep-active {
+            border-color: rgba(10, 132, 255, 0.72) !important;
+            box-shadow: 0 0 0 1px rgba(10, 132, 255, 0.35), 0 0 18px rgba(10, 132, 255, 0.22);
+        }
+
+        .market-spread {
+            font-size: 9.5px;
+            font-family: "SF Mono", Menlo, Monaco, Consolas, monospace;
+            color: var(--muted);
+            opacity: 0.9;
+        }
+
+        .tm-price-flash-up {
+            color: #34c759 !important;
+            text-shadow: 0 0 8px rgba(52, 199, 89, 0.75);
+            transition: color 0.25s ease;
+        }
+
+        .tm-price-flash-down {
+            color: #ff453a !important;
+            text-shadow: 0 0 8px rgba(255, 69, 58, 0.75);
+            transition: color 0.25s ease;
+        }
+
+        /* Active Targets & TP Radar */
+        .targets-list {
+            margin-top: 13px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            max-height: 230px;
+            overflow-y: auto;
+            padding-right: 4px;
+        }
+
+        .target-card {
+            background: rgba(255, 255, 255, 0.025);
+            border: 1px solid rgba(255, 255, 255, 0.06);
+            border-radius: 10px;
+            padding: 8px 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+            transition: border-color 0.2s ease, transform 0.2s ease, background 0.2s ease;
+        }
+
+        .target-card:hover {
+            border-color: rgba(52, 199, 89, 0.35);
+            transform: translateY(-1px);
+            background: rgba(255, 255, 255, 0.045);
+        }
+
+
+        /* =========================================
+   EXPOSURE DONUT
+   ========================================= */
+
+        .exposure-content {
+            display: flex;
+            align-items: center;
+            gap: 20px;
+            margin-top: 25px;
+        }
+
+        .donut {
+            width: 144px;
+            aspect-ratio: 1;
+            flex-shrink: 0;
+        }
+
+        .exposure-legend {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .legend-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 8px 0;
+            font-size: 13px;
+            border-bottom: 1px solid var(--grid);
+        }
+
+        .legend-label {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .dot {
+            width: 9px;
+            height: 9px;
+            border-radius: 50%;
+        }
+
+
+        /* =========================================
+   RISK GAUGE
+   ========================================= */
+
+        .gauge {
+            width: 100%;
+            max-width: 280px;
+            margin: 18px auto 0;
+            display: block;
+        }
+
+        .risk-footer {
+            text-align: center;
+            font-size: 12px;
+            color: var(--muted);
+            padding-top: 18px;
+        }
+
+
+        /* =========================================
+   MARKET WATCH
+   ========================================= */
+
+        .watch-list {
+            margin-top: 13px;
+        }
+
+        .watch-row {
+            display: grid;
+            grid-template-columns: 1fr auto 64px auto;
+            gap: 12px;
+            align-items: center;
+            padding: 16px 0;
+            border-bottom: 1px solid var(--grid);
+            font-size: 13px;
+        }
+
+        .watch-row:last-child {
+            border: none;
+        }
+
+        .watch-name strong {
+            display: block;
+            margin-bottom: 4px;
+        }
+
+        .change-badge {
+            border-radius: 8px;
+            padding: 6px 8px;
+            background: var(--surface);
+            font-size: 11px;
+        }
+
+
+        /* =========================================
+   RECENT ACTIVITY
+   ========================================= */
+
+        .activity-heading {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 20px;
+        }
+
+        .activity-table {
+            border-collapse: collapse;
+            width: 100%;
+            font-size: 13px;
+        }
+
+        .activity-table th {
+            color: var(--muted);
+            font-weight: 450;
+            text-align: left;
+            padding: 10px;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .activity-table td {
+            padding: 14px 10px;
+            border-bottom: 1px solid var(--grid);
+        }
+
+        .activity-table tr:last-child td {
+            border-bottom: none;
+        }
+
+        .link-button {
+            background: transparent;
+            border: none;
+            color: var(--blue);
+            font-size: 13px;
+        }
+
+        .table-scroll {
+            overflow-x: auto;
+        }
+
+        .notice {
+            font-size: 12px;
+            color: var(--muted);
+            text-align: center;
+            padding: 2px 0 10px;
+        }
+
+        #message {
+            position: fixed;
+            bottom: 25px;
+            right: 25px;
+            max-width: 320px;
+            padding: 15px 20px;
+            border-radius: 14px;
+            background: var(--bg);
+            border: 1px solid var(--border);
+            box-shadow: var(--shadow);
+            font-size: 14px;
+            display: none;
+            z-index: 20;
+        }
+
+
+        /* =========================================
+   RESPONSIVE ADAPTATION (CANONICAL)
+   ========================================= */
+
+        @media (max-width: 1440px) {
+            .adam-overview-grid {
+                grid-template-areas:
+                    "equity equity equity equity equity equity equity markets markets markets markets markets"
+                    "radar radar radar radar radar radar exposure exposure exposure exposure exposure exposure"
+                    "drawdown drawdown drawdown drawdown drawdown drawdown watch watch watch watch watch watch"
+                    "activity activity activity activity activity activity activity activity activity activity activity activity";
+            }
+        }
+
+        @media (max-width: 1000px) {
+            .adam-overview-grid {
+                grid-template-columns: 1fr 1fr;
+                grid-template-areas:
+                    "equity equity"
+                    "markets markets"
+                    "radar exposure"
+                    "drawdown watch"
+                    "activity activity";
+            }
+
+            .span-3,
+            .span-4,
+            .span-5,
+            .span-6 {
+                grid-column: span 6;
+            }
+
+            .span-7,
+            .span-8 {
+                grid-column: span 12;
+            }
+        }
+
+        @media (max-width: 640px) {
+            .adam-overview-grid {
+                grid-template-columns: 1fr;
+                grid-template-areas:
+                    "equity"
+                    "markets"
+                    "radar"
+                    "exposure"
+                    "drawdown"
+                    "watch"
+                    "activity";
+            }
+
+            .adam-grid>* {
+                grid-column: span 12;
+            }
+
+            .adam-guardian-check {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        @media (max-width: 500px) {
+            .market-grid {
+                grid-template-columns: repeat(2, 1fr);
+            }
+
+            .exposure-content {
+                flex-wrap: wrap;
+            }
+
+            .watch-row {
+                grid-template-columns: 1fr auto auto;
+            }
+
+            .watch-sparkline {
+                display: none;
+            }
+        }
+
+        /* ==========================================
+   ADAM V7 — STANDARD MODE
+   PHASE S2: PORTFOLIO
+   ========================================== */
+
+        /* PORTFOLIO PAGE LAYOUT */
+
+        [hidden] {
+            display: none !important;
+        }
+
+        .portfolio-view {
+            display: grid;
+            grid-template-rows: auto auto auto;
+            gap: 18px;
+            min-width: 0;
+            animation: portfolioEnter .35s ease both;
+        }
+
+        @keyframes portfolioEnter {
+            from {
+                opacity: 0;
+                transform: translateY(8px);
+            }
+
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        /* ACCOUNT SUMMARY */
+
+
+        .portfolio-summary {
+            display: grid !important;
+            grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+            padding: clamp(16px, 1.5vw, 24px) clamp(20px, 2vw, 32px) !important;
+            gap: var(--layout-gap) !important;
+            border-radius: 22px;
+        }
+
+        @media (max-width: 900px) {
+            .portfolio-summary {
+                grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            }
+        }
+
+        @media (max-width: 600px) {
+            .portfolio-summary {
+                grid-template-columns: 1fr !important;
+            }
+        }
+
+        .portfolio-summary-orig {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            padding: 24px 28px;
+            gap: 24px;
+        }
+
+        .portfolio-metric {
+            padding-right: 20px;
+            border-right: 1px solid var(--border);
+        }
+
+        .portfolio-metric:last-child {
+            border-right: none;
+        }
+
+        .portfolio-metric-label {
+            font-size: 14px;
+            color: var(--muted);
+            margin-bottom: 10px;
+        }
+
+        .portfolio-metric-value {
+            font-size: clamp(24px, 2.2vw, 38px);
+            font-weight: 550;
+            letter-spacing: -1.5px;
+            white-space: nowrap;
+        }
+
+        .portfolio-metric-note {
+            margin-top: 6px;
+            font-size: 12px;
+        }
+
+        /* MAIN PORTFOLIO GRID */
+
+        .portfolio-main {
+            display: grid;
+            grid-template-columns:
+                minmax(0, 2.05fr) minmax(0, 1fr);
+            gap: 18px;
+            min-width: 0;
+        }
+
+        .portfolio-card {
+            padding: 24px;
+            min-width: 0;
+        }
+
+        .portfolio-card-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            margin-bottom: 21px;
+        }
+
+        .portfolio-card-header h2 {
+            font-size: 19px;
+            font-weight: 550;
+        }
+
+        .portfolio-count {
+            color: var(--muted);
+            font-size: 13px;
+            margin-left: 5px;
+        }
+
+        /* ACTIVE POSITIONS TABLE */
+
+        .positions-scroll {
+            overflow-x: auto;
+        }
+
+        .positions-table {
+            border-collapse: separate;
+            border-spacing: 0 8px;
+            width: 100%;
+            font-size: 13px;
+            white-space: nowrap;
+        }
+
+        .positions-table th {
+            font-weight: 450;
+            color: var(--muted);
+            font-size: 12px;
+            padding: 8px 11px;
+            text-align: left;
+        }
+
+        .positions-table td {
+            padding: 17px 11px;
+            background: var(--surface);
+            border-top: 1px solid transparent;
+            border-bottom: 1px solid transparent;
+            transition: background .2s, border-color .2s;
+        }
+
+        .positions-table td:first-child {
+            border-radius: 12px 0 0 12px;
+            border-left: 1px solid transparent;
+        }
+
+        .positions-table td:last-child {
+            border-radius: 0 12px 12px 0;
+            border-right: 1px solid transparent;
+        }
+
+        .positions-table tr.position-row {
+            cursor: pointer;
+        }
+
+        .positions-table tr:hover td {
+            background: var(--selected);
+        }
+
+        .positions-table tr.selected td {
+            background: var(--selected);
+            border-color: var(--blue);
+
+            box-shadow:
+                inset 0 1px 0 var(--highlight);
+        }
+
+        .position-symbol {
+            font-weight: 600;
+            color: var(--text);
+            font-size: 14px;
+            background: none;
+            border: none;
+            padding: 0;
+        }
+
+        .position-direction {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 10px;
+            border-radius: 7px;
+            font-size: 12px;
+        }
+
+        .position-direction.long {
+            color: var(--green);
+            background: rgba(52, 199, 89, .09);
+        }
+
+        .position-direction.short {
+            color: var(--red);
+            background: rgba(255, 69, 58, .09);
+        }
+
+        .positions-footer {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding-top: 18px;
+            margin-top: 12px;
+            border-top: 1px solid var(--grid);
+            font-size: 13px;
+        }
+
+        /* POSITION INSPECTOR */
+
+        .position-inspector {
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .inspector-symbol {
+            font-size: 27px;
+            font-weight: 600;
+            letter-spacing: -.6px;
+        }
+
+        .inspector-subtitle {
+            font-size: 12px;
+            margin-top: 5px;
+            color: var(--muted);
+        }
+
+        .inspector-pnl {
+            border-radius: 9px;
+            padding: 9px 11px;
+            font-weight: 550;
+            background: var(--surface);
+        }
+
+        .inspector-price {
+            display: flex;
+            align-items: baseline;
+            gap: 10px;
+            margin-top: 14px;
+        }
+
+        .inspector-price-value {
+            font-size: 29px;
+            font-weight: 550;
+        }
+
+        .inspector-chart {
+            margin-top: 15px;
+            width: 100%;
+            min-height: 155px;
+        }
+
+        #positionChart {
+            width: 100%;
+            height: auto;
+            display: block;
+        }
+
+        .inspector-levels {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 12px;
+            padding-top: 20px;
+            margin-top: 20px;
+            border-top: 1px solid var(--border);
+        }
+
+        .inspector-level-label {
+            color: var(--muted);
+            font-size: 11px;
+            margin-bottom: 8px;
+        }
+
+        .inspector-level-value {
+            font-size: 16px;
+            font-weight: 500;
+        }
+
+        /* LOWER PORTFOLIO WIDGETS */
+
+        .portfolio-bottom {
+            display: grid;
+            grid-template-columns:
+                minmax(0, 1.05fr) minmax(0, 1fr) minmax(0, .95fr);
+            gap: 18px;
+        }
+
+        .portfolio-exposure-content {
+            display: flex;
+            align-items: center;
+            gap: 22px;
+            margin-top: 23px;
+        }
+
+        .portfolio-donut {
+            width: 145px;
+            height: 145px;
+            flex-shrink: 0;
+            transform: rotate(-90deg);
+        }
+
+        .portfolio-exposure-legend {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .portfolio-legend-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            border-bottom: 1px solid var(--grid);
+            padding: 9px 0;
+            font-size: 13px;
+        }
+
+        .portfolio-legend-label {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .portfolio-dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+        }
+
+        /* MARGIN WIDGET */
+
+        .margin-utilization {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin: 28px 0 22px;
+        }
+
+        .margin-progress {
+            width: 100%;
+            height: 15px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 20px;
+            overflow: hidden;
+        }
+
+        .margin-progress-fill {
+            width: 0%;
+            height: 100%;
+            border-radius: 20px;
+            background: linear-gradient(90deg,
+                    #2864ef,
+                    #6aaaff);
+
+            transition: width .8s cubic-bezier(.2, .65, .2, 1);
+        }
+
+        .margin-percent {
+            font-size: 25px;
+            letter-spacing: -.6px;
+            margin-left: 15px;
+            font-weight: 550;
+        }
+
+        .portfolio-data-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 15px 0;
+            border-bottom: 1px solid var(--grid);
+            font-size: 13px;
+        }
+
+        .portfolio-data-row:last-child {
+            border-bottom: none;
+        }
+
+        .portfolio-data-row span:first-child {
+            color: var(--muted);
+        }
+
+        .portfolio-data-row strong {
+            font-weight: 500;
+        }
+
+        /* RESPONSIVE */
+
+        @media (min-width: 1280px) and (min-height: 850px) {
+
+            .portfolio-view {
+                flex: 1;
+                min-height: 0;
+                grid-template-rows:
+                    auto minmax(0, 1.3fr) minmax(0, 1fr) auto;
+            }
+
+            .portfolio-card {
+                padding: 21px;
+            }
+
+            .positions-scroll {
+                min-height: 0;
+                overflow: auto;
+            }
+
+            #positionChart {
+                max-height: 185px;
+            }
+        }
+
+        @media (max-width: 1350px) {
+
+            .portfolio-main {
+                grid-template-columns:
+                    minmax(0, 1.8fr) minmax(0, 1fr);
+            }
+
+
+            .portfolio-summary {
+                display: grid !important;
+                grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+                padding: clamp(16px, 1.5vw, 24px) clamp(20px, 2vw, 32px) !important;
+                gap: var(--layout-gap) !important;
+                border-radius: 22px;
+            }
+
+            @media (max-width: 900px) {
+                .portfolio-summary {
+                    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+                }
+            }
+
+            @media (max-width: 600px) {
+                .portfolio-summary {
+                    grid-template-columns: 1fr !important;
+                }
+            }
+
+            .portfolio-summary-orig {
+                padding: 20px;
+                gap: 15px;
+            }
+
+            .portfolio-card {
+                padding: 18px;
+            }
+
+            .portfolio-donut {
+                width: 115px;
+                height: 115px;
+            }
+        }
+
+        @media (max-width: 1050px) {
+
+            .portfolio-main {
+                grid-template-columns: 1fr;
+            }
+
+
+            .portfolio-summary {
+                display: grid !important;
+                grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+                padding: clamp(16px, 1.5vw, 24px) clamp(20px, 2vw, 32px) !important;
+                gap: var(--layout-gap) !important;
+                border-radius: 22px;
+            }
+
+            @media (max-width: 900px) {
+                .portfolio-summary {
+                    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+                }
+            }
+
+            @media (max-width: 600px) {
+                .portfolio-summary {
+                    grid-template-columns: 1fr !important;
+                }
+            }
+
+            .portfolio-summary-orig {
+                grid-template-columns: repeat(2, 1fr);
+            }
+
+            .portfolio-bottom {
+                grid-template-columns: repeat(2, 1fr);
+            }
+
+            .portfolio-bottom> :last-child {
+                grid-column: 1 / -1;
+            }
+        }
+
+        @media (max-width: 650px) {
+
+            .portfolio-summary,
+            .portfolio-bottom {
+                grid-template-columns: 1fr;
+            }
+
+            .portfolio-metric {
+                border-right: none;
+            }
+
+            .portfolio-bottom> :last-child {
+                grid-column: auto;
+            }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+
+            .portfolio-view {
+                animation: none;
+            }
+
+            .margin-progress-fill {
+                transition: none;
+            }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+
+            *,
+            *::before,
+            *::after {
+                animation: none !important;
+                transition: none !important;
+            }
+        }
+
+
+        /* ==========================================
+   ADAM V7 — STANDARD MODE
+   PHASE S3: MARKETS
+   ========================================== */
+
+        .markets-view {
+            display: grid;
+            gap: 18px;
+            animation: marketEnter .38s ease both;
+        }
+
+        .markets-view[hidden] {
+            display: none !important;
+        }
+
+        @keyframes marketEnter {
+            from {
+                opacity: 0;
+                transform: translateY(7px);
+            }
+
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        .mk-summary {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 16px;
+        }
+
+        .mk-stat {
+            padding: 22px;
+            min-width: 0;
+        }
+
+        .mk-label {
+            font-size: 13px;
+            color: var(--muted);
+        }
+
+        .mk-value {
+            font-size: 30px;
+            font-weight: 600;
+            letter-spacing: -1.3px;
+            margin: 12px 0 6px;
+            color: var(--text);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .mk-description {
+            color: var(--muted);
+            font-size: 12px;
+            line-height: 1.6;
+        }
+
+        .mk-main {
+            display: grid;
+            grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+            gap: 18px;
+        }
+
+        .mk-panel {
+            padding: 24px;
+            min-width: 0;
+        }
+
+        .mk-panel-title {
+            font-size: 19px;
+            font-weight: 600;
+            letter-spacing: -.5px;
+            margin: 0 0 6px;
+        }
+
+        .mk-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 22px;
+        }
+
+        .mk-filters,
+        .mk-periods {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            padding: 4px;
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            background: var(--surface);
+        }
+
+        .mk-filter,
+        .mk-period {
+            padding: 7px 12px;
+            font: inherit;
+            font-size: 12px;
+            color: var(--muted);
+            background: transparent;
+            border: 0;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: background .2s, color .2s;
+        }
+
+        .mk-filter.active,
+        .mk-period.active {
+            background: var(--selected);
+            color: var(--blue);
+        }
+
+        .mk-pairs {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 10px;
+        }
+
+        .mk-pair {
+            position: relative;
+            text-align: left;
+            padding: 16px;
+            border: 1px solid var(--border);
+            background: var(--surface);
+            color: var(--text);
+            border-radius: 15px;
+            font: inherit;
+            cursor: pointer;
+            min-width: 0;
+            overflow: hidden;
+            transition:
+                transform .22s ease,
+                border-color .22s ease,
+                box-shadow .22s ease,
+                background .22s ease;
+        }
+
+        .mk-pair:hover {
+            transform: translateY(-3px);
+            border-color: var(--blue);
+        }
+
+        .mk-pair.selected {
+            background: var(--selected);
+            border-color: var(--blue);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1);
+        }
+
+        .mk-pair-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+        }
+
+        .mk-symbol {
+            font-size: 14px;
+            font-weight: 600;
+            letter-spacing: -.25px;
+        }
+
+        .mk-dot {
+            width: 6px;
+            height: 6px;
+            background: var(--muted);
+            border-radius: 50%;
+            flex-shrink: 0;
+        }
+
+        .mk-dot.watch {
+            background: var(--blue);
+            box-shadow: 0 0 8px rgba(59, 130, 246, .3);
+        }
+
+        .mk-pair-price {
+            font-size: 21px;
+            font-weight: 600;
+            letter-spacing: -.6px;
+            margin: 14px 0 4px;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .mk-pair-bottom {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+        }
+
+        .mk-change {
+            font-size: 12px;
+            font-weight: 500;
+        }
+
+        .mk-spark {
+            width: 58px;
+            height: 25px;
+        }
+
+        .mk-chart-heading {
+            display: flex;
+            align-items: flex-end;
+            justify-content: space-between;
+            gap: 12px;
+        }
+
+        .mk-selected-name {
+            font-size: 24px;
+            font-weight: 600;
+            letter-spacing: -.7px;
+        }
+
+        .mk-selected-price {
+            font-size: 38px;
+            font-weight: 600;
+            letter-spacing: -1.4px;
+            margin: 12px 0 5px;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .mk-chart {
+            position: relative;
+            width: 100%;
+            margin: 18px 0;
+            min-height: 225px;
+        }
+
+        .mk-chart svg {
+            display: block;
+            width: 100%;
+            height: auto;
+        }
+
+        .mk-assessment {
+            padding: 18px;
+            border-radius: 14px;
+            border: 1px solid var(--border);
+            background: var(--surface);
+        }
+
+        .mk-assessment h4 {
+            font-weight: 600;
+            font-size: 14px;
+            margin: 0 0 10px;
+        }
+
+        .mk-assessment p {
+            color: var(--muted);
+            font-size: 13px;
+            line-height: 1.7;
+            margin: 12px 0 0;
+        }
+
+        .mk-status {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            padding: 6px 11px;
+            border-radius: 20px;
+            font-size: 11px;
+            border: 1px solid var(--border);
+            color: var(--muted);
+        }
+
+        .mk-status.watch {
+            color: var(--blue);
+            background: rgba(59, 130, 246, .09);
+            border-color: rgba(59, 130, 246, .2);
+        }
+
+        .mk-status.waiting {
+            color: #b88c38;
+            background: rgba(184, 140, 56, .09);
+        }
+
+        .mk-strength {
+            width: 100%;
+            height: 5px;
+            background: var(--border);
+            border-radius: 10px;
+            overflow: hidden;
+            margin-top: 12px;
+        }
+
+        .mk-strength-fill {
+            height: 100%;
+            background: var(--blue);
+            border-radius: inherit;
+            transition: width .6s cubic-bezier(.2, .75, .25, 1);
+        }
+
+        .mk-sessions {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 18px;
+        }
+
+        .mk-session {
+            padding: 23px;
+        }
+
+        .mk-session-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .mk-session-name {
+            font-size: 17px;
+            font-weight: 600;
+        }
+
+        .mk-session-hours {
+            color: var(--muted);
+            font-size: 12px;
+            margin-top: 8px;
+        }
+
+        .mk-session-line {
+            position: relative;
+            height: 7px;
+            border-radius: 6px;
+            background: var(--surface);
+            overflow: hidden;
+            margin: 22px 0 10px;
+        }
+
+        .mk-session-band {
+            position: absolute;
+            height: 100%;
+            background: rgba(59, 130, 246, .38);
+            border-radius: 6px;
+        }
+
+        .mk-session-marker {
+            width: 2px;
+            height: 100%;
+            position: absolute;
+            background: var(--text);
+        }
+
+        .mk-session-scale {
+            display: flex;
+            justify-content: space-between;
+            font-size: 10px;
+            color: var(--muted);
+        }
+
+        .mk-disclaimer {
+            color: var(--muted);
+            font-size: 11px;
+            text-align: center;
+            padding: 4px 0 12px;
+        }
+
+        @media (max-width: 1350px) {
+            .mk-pairs {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+        }
+
+        @media (max-width: 1050px) {
+            .mk-main {
+                grid-template-columns: 1fr;
+            }
+
+            .mk-pairs {
+                grid-template-columns: repeat(3, 1fr);
+            }
+
+            .mk-summary {
+                grid-template-columns: repeat(2, 1fr);
+            }
+        }
+
+        @media (max-width: 650px) {
+
+            .mk-pairs,
+            .mk-sessions {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+
+            .mk-header,
+            .mk-chart-heading {
+                align-items: flex-start;
+                flex-direction: column;
+            }
+
+            .mk-panel {
+                padding: 16px;
+            }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+
+            .markets-view,
+            .mk-pair,
+            .mk-strength-fill {
+                animation: none;
+                transition: none;
+            }
+        }
+
+
+
+        /* ==========================================
+   ADAM V7 — STANDARD MODE
+   PHASE S4: PERFORMANCE
+   ========================================== */
+
+        .performance-view {
+            display: grid;
+            gap: 18px;
+            min-width: 0;
+            min-height: 0;
+            overflow-y: auto;
+            animation: perfEnter .45s ease both;
+        }
+
+        .performance-view[hidden] {
+            display: none !important;
+        }
+
+        @keyframes perfEnter {
+            from {
+                opacity: 0;
+                transform: translateY(8px);
+            }
+
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        .pf4-toolbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+
+        .pf4-switch,
+        .pf4-periods {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 4px;
+            border: 1px solid var(--border);
+            background: var(--surface);
+            border-radius: 12px;
+        }
+
+        .pf4-switch button,
+        .pf4-periods button {
+            border: 0;
+            background: transparent;
+            color: var(--muted);
+            border-radius: 9px;
+            padding: 9px 16px;
+            font: inherit;
+            font-size: 12px;
+            cursor: pointer;
+            transition: background .25s, color .25s;
+        }
+
+        .pf4-switch button.active,
+        .pf4-periods button.active {
+            background: var(--selected);
+            color: var(--text);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07);
+        }
+
+        .pf4-metrics {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 16px;
+        }
+
+        .pf4-card {
+            min-width: 0;
+            padding: 24px;
+            transition: transform .25s ease;
+        }
+
+        .pf4-card:hover {
+            transform: translateY(-2px);
+        }
+
+        .pf4-label {
+            font-size: 13px;
+            color: var(--muted);
+        }
+
+        .pf4-number {
+            margin: 14px 0 8px;
+            font-size: clamp(25px, 2.5vw, 39px);
+            font-weight: 600;
+            letter-spacing: -1.6px;
+            color: var(--text);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .pf4-positive {
+            color: var(--green, #22c58e);
+        }
+
+        .pf4-negative {
+            color: var(--red, #ef6464);
+        }
+
+        .pf4-muted {
+            color: var(--muted);
+            font-size: 12px;
+            line-height: 1.6;
+        }
+
+        .pf4-panel {
+            padding: 26px;
+            min-width: 0;
+        }
+
+        .pf4-panel h2 {
+            font-size: 18px;
+            font-weight: 600;
+            letter-spacing: -.5px;
+            margin: 0 0 6px;
+        }
+
+        .pf4-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            flex-wrap: wrap;
+            margin-bottom: 18px;
+        }
+
+        .pf4-main-grid {
+            display: grid;
+            grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
+            gap: 18px;
+        }
+
+        .pf4-chart {
+            width: 100%;
+            min-width: 0;
+        }
+
+        .pf4-chart svg {
+            display: block;
+            width: 100%;
+            height: auto;
+            overflow: visible;
+        }
+
+        .pf4-chart-point {
+            transition: opacity .2s;
+            opacity: 0;
+        }
+
+        .pf4-chart-point:hover {
+            opacity: 1;
+        }
+
+        .pf4-risk-list {
+            display: grid;
+            gap: 16px;
+            margin-top: 24px;
+        }
+
+        .pf4-risk-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            border-bottom: 1px solid var(--border);
+            padding-bottom: 14px;
+            font-size: 13px;
+        }
+
+        .pf4-risk-row:last-child {
+            border-bottom: none;
+        }
+
+        .pf4-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            border: 1px solid var(--border);
+            background: var(--surface);
+            border-radius: 18px;
+            padding: 6px 11px;
+            font-size: 11px;
+            color: var(--muted);
+        }
+
+        .pf4-badge.good {
+            color: var(--green, #22c58e);
+            background: rgba(34, 197, 142, .08);
+        }
+
+        .pf4-badge-dot {
+            width: 6px;
+            height: 6px;
+            background: currentColor;
+            border-radius: 50%;
+        }
+
+        .pf4-table-wrap {
+            overflow-x: auto;
+        }
+
+        .pf4-table {
+            width: 100%;
+            border-collapse: collapse;
+            text-align: left;
+            font-size: 13px;
+            white-space: nowrap;
+        }
+
+        .pf4-table th {
+            font-size: 11px;
+            font-weight: 500;
+            color: var(--muted);
+            padding: 14px 12px;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .pf4-table td {
+            padding: 18px 12px;
+            border-bottom: 1px solid var(--border);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .pf4-table tbody tr:last-child td {
+            border-bottom: 0;
+        }
+
+        .pf4-table tbody tr {
+            transition: background .2s;
+        }
+
+        .pf4-table tbody tr:hover {
+            background: var(--surface);
+        }
+
+        .pf4-current {
+            background: rgba(59, 130, 246, .05);
+        }
+
+        .pf4-pair-list {
+            display: grid;
+            gap: 18px;
+        }
+
+        .pf4-pair-heading {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 13px;
+            margin-bottom: 9px;
+        }
+
+        .pf4-track {
+            height: 7px;
+            background: var(--surface);
+            border-radius: 6px;
+            overflow: hidden;
+        }
+
+        .pf4-fill {
+            height: 100%;
+            border-radius: inherit;
+            background: linear-gradient(90deg,
+                    #3269c5,
+                    #8abaff);
+            transform-origin: left;
+            animation: pf4Grow .8s ease both;
+        }
+
+        @keyframes pf4Grow {
+            from {
+                transform: scaleX(0);
+            }
+
+            to {
+                transform: scaleX(1);
+            }
+        }
+
+        .pf4-note {
+            border: 1px solid var(--border);
+            background: var(--surface);
+            border-radius: 12px;
+            padding: 15px;
+            color: var(--muted);
+            font-size: 12px;
+            line-height: 1.7;
+        }
+
+        .pf4-source {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+            color: var(--muted);
+            font-size: 11px;
+        }
+
+        .pf4-demo,
+        .pf4-backtest {
+            display: grid;
+            gap: 18px;
+        }
+
+        .pf4-demo[hidden],
+        .pf4-backtest[hidden] {
+            display: none !important;
+        }
+
+        @media (max-width: 1150px) {
+            .pf4-main-grid {
+                grid-template-columns: 1fr;
+            }
+
+            .pf4-metrics {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+        }
+
+        @media (max-width: 600px) {
+
+            .pf4-panel,
+            .pf4-card {
+                padding: 18px;
+            }
+
+            .pf4-switch button,
+            .pf4-periods button {
+                padding: 8px 10px;
+            }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+
+            .performance-view,
+            .pf4-fill,
+            .pf4-card {
+                animation: none;
+                transition: none;
+            }
+        }
+
+
+        /* ==========================================
+   ADAM V7 — STANDARD MODE
+   PHASE S5: ACTIVITY
+   ========================================== */
+
+        .activity-view {
+            display: grid;
+            gap: 18px;
+            min-width: 0;
+            min-height: 0;
+            overflow-y: auto;
+            animation: ac5Enter .4s ease both;
+        }
+
+        .activity-view[hidden] {
+            display: none !important;
+        }
+
+        @keyframes ac5Enter {
+            from {
+                opacity: 0;
+                transform: translateY(8px);
+            }
+
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        .ac5-summary {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 16px;
+        }
+
+        .ac5-card {
+            padding: 24px;
+            min-width: 0;
+        }
+
+        .ac5-label {
+            color: var(--muted);
+            font-size: 13px;
+        }
+
+        .ac5-number {
+            color: var(--text);
+            font-size: 36px;
+            letter-spacing: -1.5px;
+            font-weight: 600;
+            margin: 12px 0 8px;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .ac5-muted {
+            color: var(--muted);
+            font-size: 12px;
+            line-height: 1.6;
+        }
+
+        .ac5-toolbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 14px;
+            flex-wrap: wrap;
+        }
+
+        .ac5-filters {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            padding: 5px;
+            border: 1px solid var(--border);
+            background: var(--surface);
+            border-radius: 13px;
+            flex-wrap: wrap;
+        }
+
+        .ac5-filter {
+            border: none;
+            border-radius: 8px;
+            background: transparent;
+            color: var(--muted);
+            font: inherit;
+            font-size: 12px;
+            padding: 10px 14px;
+            cursor: pointer;
+            transition: background .2s, color .2s;
+        }
+
+        .ac5-filter.active {
+            background: var(--selected);
+            color: var(--text);
+        }
+
+        .ac5-search {
+            min-width: 230px;
+            padding: 12px 16px;
+            border: 1px solid var(--border);
+            background: var(--surface);
+            border-radius: 12px;
+            color: var(--text);
+            font: inherit;
+            font-size: 13px;
+            outline: none;
+        }
+
+        .ac5-search:focus {
+            border-color: var(--blue);
+        }
+
+        .ac5-main {
+            display: grid;
+            grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+            gap: 18px;
+            align-items: start;
+        }
+
+        .ac5-panel {
+            min-width: 0;
+            padding: 26px;
+        }
+
+        .ac5-panel h2 {
+            font-size: 18px;
+            letter-spacing: -.45px;
+            font-weight: 600;
+            margin: 0 0 6px;
+        }
+
+        .ac5-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            margin-bottom: 24px;
+        }
+
+        .ac5-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            padding: 6px 11px;
+            border: 1px solid var(--border);
+            border-radius: 20px;
+            color: var(--muted);
+            background: var(--surface);
+            font-size: 11px;
+            white-space: nowrap;
+        }
+
+        .ac5-badge.dot::before {
+            content: "";
+            width: 6px;
+            height: 6px;
+            background: currentColor;
+            border-radius: 50%;
+        }
+
+        .ac5-blue {
+            color: var(--blue, #629aff);
+        }
+
+        .ac5-green {
+            color: var(--green, #28c994);
+        }
+
+        .ac5-red {
+            color: var(--red, #ef6c73);
+        }
+
+        .ac5-amber {
+            color: #c5a268;
+        }
+
+        .ac5-timeline {
+            position: relative;
+            display: grid;
+            gap: 10px;
+        }
+
+        .ac5-timeline::before {
+            content: "";
+            position: absolute;
+            width: 1px;
+            top: 14px;
+            bottom: 14px;
+            left: 19px;
+            background: linear-gradient(to bottom,
+                    var(--border),
+                    transparent);
+        }
+
+        .ac5-event {
+            position: relative;
+            display: grid;
+            grid-template-columns: 40px minmax(0, 1fr) auto;
+            align-items: center;
+            gap: 14px;
+            padding: 15px 14px 15px 0;
+            border: 1px solid transparent;
+            border-radius: 13px;
+            background: transparent;
+            color: var(--text);
+            font: inherit;
+            text-align: left;
+            cursor: pointer;
+            width: 100%;
+            transition: background .22s, border-color .22s;
+        }
+
+        .ac5-event:hover {
+            background: var(--surface);
+        }
+
+        .ac5-event.selected {
+            background: var(--selected);
+            border-color: var(--border);
+        }
+
+        .ac5-event-icon {
+            position: relative;
+            display: grid;
+            place-items: center;
+            width: 35px;
+            height: 35px;
+            margin-left: 2px;
+            border-radius: 11px;
+            border: 1px solid var(--border);
+            background: var(--bg);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08);
+        }
+
+        .ac5-event-icon svg {
+            width: 17px;
+            height: 17px;
+        }
+
+        .ac5-event-name {
+            font-size: 14px;
+            font-weight: 600;
+            margin-bottom: 5px;
+        }
+
+        .ac5-event-desc {
+            font-size: 12px;
+            color: var(--muted);
+            line-height: 1.55;
+        }
+
+        .ac5-event-time {
+            font-size: 11px;
+            color: var(--muted);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .ac5-event-right {
+            display: grid;
+            gap: 9px;
+            justify-items: end;
+        }
+
+        .ac5-detail-icon {
+            display: grid;
+            place-items: center;
+            width: 54px;
+            height: 54px;
+            border-radius: 16px;
+            background: var(--selected);
+            border: 1px solid var(--border);
+            margin-bottom: 22px;
+        }
+
+        .ac5-detail-icon svg {
+            width: 25px;
+            height: 25px;
+        }
+
+        .ac5-detail-title {
+            font-size: 25px;
+            font-weight: 600;
+            letter-spacing: -.7px;
+            margin: 12px 0 10px;
+        }
+
+        .ac5-detail-description {
+            color: var(--muted);
+            font-size: 13px;
+            line-height: 1.8;
+            margin: 14px 0 24px;
+        }
+
+        .ac5-detail-data {
+            border-top: 1px solid var(--border);
+        }
+
+        .ac5-detail-row {
+            padding: 16px 0;
+            border-bottom: 1px solid var(--border);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            font-size: 13px;
+        }
+
+        .ac5-detail-row strong {
+            text-align: right;
+            font-weight: 500;
+        }
+
+        .ac5-detail-note {
+            padding: 17px;
+            border-radius: 12px;
+            border: 1px solid var(--border);
+            background: var(--surface);
+            margin-top: 22px;
+            color: var(--muted);
+            line-height: 1.7;
+            font-size: 12px;
+        }
+
+        .ac5-group-label {
+            color: var(--muted);
+            font-size: 11px;
+            letter-spacing: .9px;
+            text-transform: uppercase;
+            padding-left: 54px;
+            margin: 12px 0 6px;
+        }
+
+        .ac5-empty {
+            padding: 50px 20px;
+            text-align: center;
+            color: var(--muted);
+            font-size: 13px;
+        }
+
+        .ac5-footer {
+            font-size: 11px;
+            color: var(--muted);
+            text-align: center;
+            padding: 8px;
+        }
+
+        @media(max-width:1100px) {
+            .ac5-main {
+                grid-template-columns: 1fr;
+            }
+
+            .ac5-summary {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+        }
+
+        @media(max-width:650px) {
+            .ac5-panel {
+                padding: 18px;
+            }
+
+            .ac5-search {
+                width: 100%;
+            }
+
+            /* Universal Interactive Widget Inspector Modal */
+            #adam-widget-modal {
+                display: none;
+                position: fixed;
+                inset: 0;
+                margin: auto;
+                z-index: 999999;
+                border: 1px solid rgba(255, 255, 255, 0.22);
+                border-radius: 24px;
+                background: rgba(10, 12, 18, 0.94);
+                backdrop-filter: blur(40px) saturate(120%);
+                -webkit-backdrop-filter: blur(40px) saturate(120%);
+                box-shadow: 0 32px 80px rgba(0, 0, 0, 0.85);
+                max-width: 840px;
+                width: 92%;
+                max-height: 85vh;
+                padding: 0;
+                overflow: hidden;
+                color: var(--text);
+            }
+
+            #adam-widget-modal[open] {
+                display: flex;
+                flex-direction: column;
+            }
+
+            #adam-widget-modal::backdrop {
+                background: rgba(0, 0, 0, 0.75);
+                backdrop-filter: blur(8px);
+            }
+
+            .adam-modal-header {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                padding: 20px 24px;
+                border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            }
+
+            .adam-modal-title {
+                font-size: 1.15rem;
+                font-weight: 700;
+                display: flex;
+                align-items: center;
+                gap: 8px;
+            }
+
+            .adam-modal-close-btn {
+                background: rgba(255, 255, 255, 0.08);
+                border: 1px solid rgba(255, 255, 255, 0.15);
+                color: var(--text);
+                width: 32px;
+                height: 32px;
+                border-radius: 50%;
+                cursor: pointer;
+                font-size: 1rem;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                transition: background 0.15s ease;
+            }
+
+            .adam-modal-close-btn:hover {
+                background: rgba(255, 255, 255, 0.2);
+            }
+
+            .adam-modal-body {
+                padding: 24px;
+                overflow-y: auto;
+                flex: 1;
+                font-size: 0.92rem;
+                line-height: 1.6;
+                color: #f5f5f7 !important;
+            }
+
+            .adam-modal-title-group h3 {
+                margin: 0 0 3px 0;
+                font-size: 1.15rem;
+                font-weight: 700;
+                color: #ffffff !important;
+            }
+
+            .adam-modal-title-group small {
+                font-size: 0.8rem;
+                color: #a1a1a6 !important;
+            }
+
+            .adam-modal-grid-3 {
+                display: grid;
+                grid-template-columns: repeat(3, 1fr);
+                gap: 12px;
+                margin-bottom: 20px;
+            }
+
+            .adam-modal-stat-box {
+                background: rgba(255, 255, 255, 0.035);
+                border: 1px solid rgba(255, 255, 255, 0.08);
+                border-radius: 12px;
+                padding: 12px 14px;
+                display: flex;
+                flex-direction: column;
+                gap: 4px;
+            }
+
+            .adam-modal-stat-label {
+                font-size: 11px;
+                text-transform: uppercase;
+                letter-spacing: 0.5px;
+                color: #a1a1a6 !important;
+                font-weight: 600;
+            }
+
+            .adam-modal-stat-value {
+                font-size: 18px;
+                font-weight: 700;
+                font-family: 'SF Mono', monospace;
+                color: #ffffff;
+            }
+
+            .adam-modal-stat-sub {
+                font-size: 11px;
+                color: #86868b !important;
+            }
+
+            .adam-modal-section-title {
+                font-size: 13px;
+                font-weight: 700;
+                color: #ffffff !important;
+                margin: 16px 0 10px 0;
+                letter-spacing: 0.2px;
+            }
+
+            .adam-modal-table {
+                width: 100%;
+                border-collapse: collapse;
+                font-size: 12px;
+                margin-bottom: 16px;
+            }
+
+            .adam-modal-table th {
+                text-align: left;
+                padding: 8px 10px;
+                color: #86868b !important;
+                font-size: 11px;
+                font-weight: 600;
+                border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+                text-transform: uppercase;
+                letter-spacing: 0.3px;
+            }
+
+            .adam-modal-table td {
+                padding: 10px;
+                color: #f5f5f7 !important;
+                border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+                font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+            }
+
+            .adam-modal-table tr:hover td {
+                background: rgba(255, 255, 255, 0.02);
+            }
+
+            .adam-badge {
+                display: inline-flex;
+                align-items: center;
+                padding: 2px 7px;
+                border-radius: 6px;
+                font-size: 10.5px;
+                font-weight: 600;
+                letter-spacing: 0.2px;
+            }
+
+            .adam-badge-green {
+                background: rgba(52, 199, 89, 0.15) !important;
+                color: #34c759 !important;
+                border: 1px solid rgba(52, 199, 89, 0.3) !important;
+            }
+
+            .adam-badge-red {
+                background: rgba(255, 69, 58, 0.15) !important;
+                color: #ff453a !important;
+                border: 1px solid rgba(255, 69, 58, 0.3) !important;
+            }
+
+            .adam-badge-blue {
+                background: rgba(10, 132, 255, 0.15) !important;
+                color: #0a84ff !important;
+                border: 1px solid rgba(10, 132, 255, 0.3) !important;
+            }
+
+            .adam-widget-inspect-tag {
+                font-size: 10px;
+                font-weight: 600;
+                padding: 2px 7px;
+                border-radius: 6px;
+                background: rgba(67, 147, 255, 0.15);
+                border: 1px solid rgba(67, 147, 255, 0.35);
+                color: var(--blue);
+                cursor: pointer;
+                text-transform: uppercase;
+                letter-spacing: 0.04em;
+            }
+
+            .adam-widget {
+                cursor: pointer;
+                transition: transform 0.15s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+            }
+
+            .adam-widget:hover {
+                border-color: rgba(67, 147, 255, 0.45) !important;
+                box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45) !important;
+            }
+
+            .ac5-event-right .ac5-badge {
+                display: none;
+            }
+        }
+
+        @media(prefers-reduced-motion:reduce) {
+
+            .activity-view,
+            .ac5-event,
+            .ac5-filter {
+                animation: none;
+                transition: none;
+            }
+        }
+    </style>
+    <link rel="stylesheet" href="./adam-liquid-glass.css?v=5">
+</head>
+
+<body class="adam-standard">
+
+    <div class="app adam-standard">
+
+        <!-- SIDEBAR -->
+        <aside class="sidebar glass adam-floating-sidebar adam-floating-glass" id="adamSidebar">
+
+            <div class="brand">
+                <svg class="brand-mark" viewBox="0 0 32 32">
+                    <path d="M2 28L17 3H25L12 28Z" fill="currentColor" />
+                    <path d="M21 11L30 28H21L17 19Z" fill="currentColor" opacity=".65" />
+                </svg>
+
+                <span class="brand-name">ADAM</span>
+            </div>
+
+            <nav class="nav" id="navigation"></nav>
+
+            <div class="mode">
+                <div class="mode-label">Experience</div>
+                <button class="active" data-mode="Standard">
+                    <svg class="icon" viewBox="0 0 24 24">
+                        <path d="M4 20V10M10 20V4M16 20V8M22 20V2" />
+                    </svg>
+                    <span class="nav-label">Standard</span>
+                </button>
+
+                <button data-mode="Advanced">
+                    <svg class="icon" viewBox="0 0 24 24">
+                        <circle cx="12" cy="12" r="9" />
+                        <path d="M12 3v18M3 12h18" />
+                    </svg>
+                    <span class="nav-label">Advanced</span>
+                </button>
+            </div>
+
+        </aside>
+
+        <!-- MAIN WORKSPACE -->
+        <main class="workspace">
+
+            <header class="topbar">
+                <div class="page-title">Overview</div>
+
+                <div class="top-actions">
+
+                    <div class="status-pill" id="adamBrokerStatusPill">
+                        <span class="adam-live-indicator" data-status="live"
+                            style="margin-right:6px;vertical-align:middle;"></span><span class="redactable-account">MetaQuotes-Demo · Syncing MT5...</span>
+                    </div>
+
+                    <div class="status-pill" id="adamMemoryStatusPill"
+                        style="display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;color:var(--text);border:1px solid var(--border);padding:6px 12px;border-radius:999px;background:var(--surface);"
+                        title="Disk Telemetry Engine Active (Survives PC Reboots)">
+                        <span
+                            style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#34c759;box-shadow:0 0 6px rgba(52,199,89,0.8);"></span>
+                        <span>💾 Disk Memory: Synced</span>
+                    </div>
+
+                    <div class="theme-switch">
+                        <button id="lightButton" aria-label="Light appearance">
+                            <svg class="icon" viewBox="0 0 24 24">
+                                <circle cx="12" cy="12" r="4" />
+                                <path d="M12 2v3M12 19v3M2 12h3M19 12h3
+                            M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2" />
+                            </svg>
+                        </button>
+
+                        <button id="darkButton" aria-label="Dark appearance">
+                            <svg class="icon" viewBox="0 0 24 24">
+                                <path d="M20 15A9 9 0 019 4
+                            A9 9 0 1020 15Z" />
+                            </svg>
+                        </button>
+                    </div>
+
+                    <div class="profile">
+                        <svg class="icon" viewBox="0 0 24 24">
+                            <circle cx="12" cy="8" r="4" />
+                            <path d="M4 21a8 8 0 0116 0" />
+                        </svg>
+                    </div>
+
+                </div>
+            </header>
+
+            <section class="dashboard adam-overview-grid adam-page" id="overviewView">
+
+            <!-- ROW 1: ACCOUNT EQUITY (7 cols) -->
+            <article class="glass panel adam-widget widget-equity"
+                title="Click to view full Account Equity & Risk Inspector">
+                <div class="equity-header adam-widget-header">
+                    <div class="equity-title-group">
+                        <span class="muted adam-muted">Account equity</span>
+                        <div class="equity-value adam-metric" id="accountEquityVal">$0.00</div>
+                        <span class="positive adam-positive" id="equityPctChange">+0.00%</span>
+                        <span class="muted adam-muted"> since start</span>
+                    </div>
+
+                    <div class="equity-actions-toolbar">
+                        <span class="adam-widget-inspect-tag" style="margin-right:8px;">🔍 Inspect</span>
+                        <div class="chart-type-nav">
+                            <div class="adam-segmented" id="chartViewMode">
+                                <button data-mode="equity" class="active adam-glass-control">Equity Curve</button>
+                                <button data-mode="candles" class="adam-glass-control">M5 Candlesticks</button>
+                            </div>
+                            <div class="period-selector" id="periods">
+                                <button data-period="1D" class="adam-glass-control">1D</button>
+                                <button data-period="1W" class="adam-glass-control">1W</button>
+                                <button data-period="1M" class="active adam-glass-control">1M</button>
+                                <button data-period="ALL" class="adam-glass-control">All</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="chart-wrap adam-chart adam-widget-body" id="chartWrap">
+                    <svg id="equityChart" viewBox="0 0 720 245" role="img" aria-label="Account equity chart"></svg>
+                    <div class="tooltip" id="tooltip"></div>
+                </div>
+            </article>
+
+            <!-- ROW 1: MARKET OVERVIEW (5 cols) -->
+            <article class="glass panel adam-widget widget-markets"
+                title="Click to view 12-Pair Quantitative Scanner Matrix">
+                <div class="adam-widget-header">
+                    <div>
+                        <h2>Market Overview</h2>
+                        <small class="muted adam-muted">12 forex pairs · Live Quotes</small>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;">
+                        <span class="adam-widget-inspect-tag">🔍 Inspect</span>
+                        <div class="apple-status-pill">
+                            <span class="adam-live-indicator" data-status="live" style="margin-right:6px;vertical-align:middle;"></span>
+                            <span id="marketWsBadge">WS Live</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="market-grid adam-widget-body" id="marketGrid"></div>
+            </article>
+
+            <!-- ROW 2: INSTITUTIONAL RADAR (3 cols) -->
+            <article class="glass panel adam-widget widget-radar confluence-widget"
+                id="confluenceRadarWidget" title="Click to view ADAM V7 Auction Market Architecture">
+                <div class="confluence-header adam-widget-header">
+                    <div>
+                        <h2>Institutional Radar</h2>
+                        <small class="muted adam-muted">Auction Market Theory · Value Area &amp; Score ≥ 70.0</small>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;">
+                        <span class="adam-widget-inspect-tag">🔍 Inspect</span>
+                        <div class="apple-status-pill">
+                            <span class="adam-live-indicator" data-status="live" style="margin-right:6px;vertical-align:middle;"></span>
+                            <span>SWING+SCALP · 12 Pairs</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="confluence-body adam-widget-body">
+                    <div class="confluence-score-box">
+                        <div class="score-number-wrap">
+                            <span class="score-large adam-metric" id="radarConfluenceScore">—</span>
+                            <span class="score-denom adam-muted">/ 100</span>
+                        </div>
+                        <div class="score-verdict">
+                            <span class="apple-tag-wait">⏳ SYNCING</span>
+                            <span class="muted adam-muted" style="font-size:11px;">Loading Gate ≥ 70.0</span>
+                        </div>
+                    </div>
+
+                    <div class="pillar-tracks">
+                        <div class="pillar-row">
+                            <div class="pillar-label">
+                                <span>F1: Value Location (VAL/VAH)</span>
+                                <span class="pillar-val">— / 30</span>
+                            </div>
+                            <div class="apple-gauge-bar"><div class="apple-gauge-fill" style="width: 0%;"></div></div>
+                        </div>
+                        <div class="pillar-row">
+                            <div class="pillar-label">
+                                <span>F2: POC Migration Stability</span>
+                                <span class="pillar-val">— / 20</span>
+                            </div>
+                            <div class="apple-gauge-bar"><div class="apple-gauge-fill" style="width: 0%;"></div></div>
+                        </div>
+                        <div class="pillar-row">
+                            <div class="pillar-label">
+                                <span>F3: HTF Profile Agreement</span>
+                                <span class="pillar-val">— / 20</span>
+                            </div>
+                            <div class="apple-gauge-bar"><div class="apple-gauge-fill" style="width: 0%;"></div></div>
+                        </div>
+                        <div class="pillar-row">
+                            <div class="pillar-label">
+                                <span>F4: Participation / Displace</span>
+                                <span class="pillar-val">— / 15</span>
+                            </div>
+                            <div class="apple-gauge-bar"><div class="apple-gauge-fill" style="width: 0%;"></div></div>
+                        </div>
+                        <div class="pillar-row">
+                            <div class="pillar-label">
+                                <span>F5: Cost &amp; Spread Room</span>
+                                <span class="pillar-val">— / 15</span>
+                            </div>
+                            <div class="apple-gauge-bar"><div class="apple-gauge-fill" style="width: 0%;"></div></div>
+                        </div>
+                    </div>
+
+                    <div class="apple-gates-list">
+                        <div class="apple-gate-item">
+                            <span class="gate-icon pass">✓</span>
+                            <span class="gate-name">FX Session Guard</span>
+                            <span class="gate-detail">24/5 Active · Weekend Flat 20:45 UTC</span>
+                        </div>
+                        <div class="apple-gate-item">
+                            <span class="gate-icon pass">✓</span>
+                            <span class="gate-name">Confluence Score</span>
+                            <span class="gate-detail">Threshold ≥ 70.0 / 100</span>
+                        </div>
+                        <div class="apple-gate-item">
+                            <span class="gate-icon pass">✓</span>
+                            <span class="gate-name">Frozen Value Area</span>
+                            <span class="gate-detail">VP + TPO (70% VA) · VAL/POC/VAH</span>
+                        </div>
+                        <div class="apple-gate-item">
+                            <span class="gate-icon pass">✓</span>
+                            <span class="gate-name">POC Maturity</span>
+                            <span class="gate-detail">≥ 12 Closed Bars Populated</span>
+                        </div>
+                        <div class="apple-gate-item">
+                            <span class="gate-icon pass">✓</span>
+                            <span class="gate-name">Risk &amp; Cluster Caps</span>
+                            <span class="gate-detail">0.25% Scalp / 0.50% Swing · Cap 2/Curr</span>
+                        </div>
+                    </div>
+                </div>
+            </article>
+
+            <!-- ROW 2: CURRENCY EXPOSURE (3 cols) -->
+            <article class="glass panel adam-widget widget-exposure"
+                title="Click to view Currency Basket & Cluster Exposure">
+                <div class="adam-widget-header">
+                    <div>
+                        <h2>Currency Exposure</h2>
+                        <small class="muted adam-muted">Live cluster risk &amp; basket weights</small>
+                    </div>
+                    <span class="adam-widget-inspect-tag">🔍 Inspect</span>
+                </div>
+
+                <div class="exposure-content adam-exposure-chart adam-widget-body">
+                    <svg class="donut" viewBox="0 0 150 150" aria-label="Sample currency exposure">
+                        <circle cx="75" cy="75" r="57" stroke="var(--grid)" stroke-width="23" fill="none"/>
+                        <g id="donutSegments" transform="rotate(-90 75 75)"></g>
+                        <text x="75" y="72" text-anchor="middle" fill="var(--text)" font-size="21" font-weight="600">4</text>
+                        <text x="75" y="91" text-anchor="middle" fill="var(--muted)" font-size="11">Currencies</text>
+                    </svg>
+                    <div class="exposure-legend" id="exposureLegend"></div>
+                </div>
+            </article>
+
+            <!-- ROW 2: DRAWDOWN / CAPITAL GUARD (3 cols) -->
+            <article class="glass panel adam-widget widget-drawdown"
+                title="Click to view Drawdown Firewall & Capital Guard">
+                <div class="adam-widget-header">
+                    <div>
+                        <h2>Capital Guard</h2>
+                        <small class="muted adam-muted">1.50% Daily Loss Cap / 1.50% Max Open</small>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;">
+                        <span class="adam-widget-inspect-tag">🔍 Inspect</span>
+                        <span class="apple-tag-pass" style="font-size:10px;">✓ Nominal</span>
+                    </div>
+                </div>
+
+                <div class="adam-widget-body" style="display:flex;flex-direction:column;align-items:center;justify-content:center;">
+                    <svg class="gauge adam-gauge" viewBox="0 0 240 145" aria-label="Drawdown gauge">
+                        <path d="M25 115 A95 95 0 0 1 215 115" fill="none" stroke="var(--grid)" stroke-width="17" stroke-linecap="round"/>
+                        <path id="drawdownGaugePath" d="M25 115 A95 95 0 0 1 215 115" fill="none" stroke="var(--blue)" pathLength="100" stroke-dasharray="0 100" stroke-width="17" stroke-linecap="round"/>
+                        <text x="120" y="96" text-anchor="middle" font-size="33" font-weight="600" fill="var(--text)" id="drawdownVal">0.00%</text>
+                        <text x="120" y="116" text-anchor="middle" font-size="12" fill="var(--muted)">Current drawdown</text>
+                        <text x="19" y="141" font-size="10" fill="var(--muted)">0%</text>
+                        <text x="221" y="141" text-anchor="end" font-size="10" fill="var(--muted)">10%</text>
+                    </svg>
+
+                    <div class="risk-footer adam-muted" style="margin-top:auto;font-size:11px;text-align:center;">
+                        Equity Firewall Active · Zero High-Water Mark Breach
+                    </div>
+                </div>
+            </article>
+
+            <!-- ROW 2: ACTIVE TARGETS & BRACKET RADAR (3 cols) -->
+            <article class="glass panel adam-widget widget-watch widget-targets"
+                title="Click to view Active Positions, Pending Limits &amp; Dual T1/T2 Brackets">
+                <div class="adam-widget-header">
+                    <div>
+                        <h2>Active Targets</h2>
+                        <small class="muted adam-muted">Dual T1/T2 Splits · Hard Server SL</small>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;">
+                        <span class="adam-widget-inspect-tag">🔍 Inspect</span>
+                        <div class="apple-status-pill" id="targetCountPill">
+                            <span class="adam-live-indicator" data-status="live" style="margin-right:6px;vertical-align:middle;"></span>
+                            <span id="targetCountText">Active Targets</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="targets-list adam-widget-body" id="targetsList"></div>
+                <div class="watch-list adam-widget-body" id="watchList" style="display:none;"></div>
+            </article>
+
+            <!-- ROW 3: RECENT ACTIVITY (12 cols) -->
+            <article class="glass panel adam-widget widget-activity"
+                title="Click to view Complete Execution Audit Ledger">
+                <div class="activity-heading adam-widget-header">
+                    <div>
+                        <h2>Recent Activity</h2>
+                        <small class="muted adam-muted">Live Trade Signals &amp; Execution Audit Log</small>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                        <span class="adam-widget-inspect-tag">🔍 Inspect All</span>
+                        <button class="link-button adam-glass-control" id="openMonitorBtn">
+                            Live Monitor &gt;_
+                        </button>
+                        <button class="link-button adam-glass-control" id="activityButton">
+                            Open Brain Radar →
+                        </button>
+                    </div>
+                </div>
+
+                <div class="table-scroll adam-table-scroll adam-widget-body">
+                    <table class="activity-table">
+                        <thead>
+                            <tr>
+                                <th>Time</th>
+                                <th>Activity</th>
+                                <th>Instrument</th>
+                                <th>Details</th>
+                            </tr>
+                        </thead>
+                        <tbody id="activityTableBody">
+                            <tr>
+                                <td>14:27 UTC</td>
+                                <td>Market scan</td>
+                                <td>12 FX pairs</td>
+                                <td class="muted adam-muted">Sample scan completed</td>
+                            </tr>
+                            <tr>
+                                <td>14:20 UTC</td>
+                                <td>Entry validation</td>
+                                <td>EUR/USD</td>
+                                <td class="muted adam-muted">Waiting for confirmation</td>
+                            </tr>
+                            <tr>
+                                <td>13:55 UTC</td>
+                                <td>Risk review</td>
+                                <td>Portfolio</td>
+                                <td class="muted adam-muted">Sample review event</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </article>
+
+            <div class="notice span-12" id="adamDashboardFooterNotice" style="grid-column: 1 / -1; margin-top: 8px;">
+                ADAM V7 INSTITUTIONAL DASHBOARD — Connected to <span class="redactable-account">MetaQuotes-Demo · Syncing MT5...</span>
+            </div>
+
+        </section>
+
+        <section id="monitorView" class="monitor-view adam-page" data-page="monitor" hidden style="display:none;"></section>
+
+        </main>
+
+    </div>
+
+    <div id="message" role="status"></div>
+
+    <script src="adam_base_preview.js?v=20261210_radar"></script>
+
+    <style>
+        .about-view {
+            display: grid;
+            gap: 20px;
+            min-width: 0;
+            min-height: 0;
+            overflow-y: auto;
+            animation: ab6Enter .5s ease both;
+        }
+
+        .about-view[hidden] {
+            display: none !important;
+        }
+
+        @keyframes ab6Enter {
+            from {
+                opacity: 0;
+                transform: translateY(10px);
+            }
+
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        .ab6-hero {
+            position: relative;
+            overflow: hidden;
+            min-height: 340px;
+            display: flex;
+            align-items: center;
+            padding: 48px;
+        }
+
+        .ab6-hero::after {
+            content: "";
+            position: absolute;
+            inset: 0;
+            pointer-events: none;
+            background: radial-gradient(ellipse at 85% 10%,
+                    rgba(125, 155, 200, .10),
+                    transparent 58%);
+        }
+
+        .ab6-hero-content {
+            max-width: 720px;
+            position: relative;
+            z-index: 1;
+        }
+
+        .ab6-eyebrow {
+            color: var(--muted);
+            font-size: 11px;
+            letter-spacing: 3px;
+            text-transform: uppercase;
+            margin-bottom: 22px;
+        }
+
+        .ab6-brand {
+            font-size: clamp(48px, 6vw, 84px);
+            font-weight: 600;
+            letter-spacing: -5px;
+            line-height: 1;
+            margin: 0 0 22px;
+            color: var(--text);
+        }
+
+        .ab6-tagline {
+            font-size: clamp(21px, 2.5vw, 30px);
+            font-weight: 500;
+            letter-spacing: -.8px;
+            color: var(--text);
+            line-height: 1.4;
+        }
+
+        .ab6-description {
+            color: var(--muted);
+            font-size: 14px;
+            line-height: 1.9;
+            margin: 18px 0 0;
+        }
+
+        .ab6-badge {
+            display: inline-flex;
+            align-items: center;
+            padding: 7px 13px;
+            border-radius: 20px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            font-size: 11px;
+            color: var(--muted);
+            margin-top: 22px;
+        }
+
+        .ab6-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 18px;
+        }
+
+        .ab6-card {
+            padding: 28px;
+            min-width: 0;
+            transition: transform .3s ease;
+        }
+
+        .ab6-card:hover {
+            transform: translateY(-3px);
+        }
+
+        .ab6-icon {
+            width: 48px;
+            height: 48px;
+            border-radius: 14px;
+            display: grid;
+            place-items: center;
+            border: 1px solid var(--border);
+            background: var(--selected);
+            color: var(--blue);
+            margin-bottom: 24px;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1);
+        }
+
+        .ab6-icon svg {
+            width: 23px;
+            height: 23px;
+        }
+
+        .ab6-card h2,
+        .ab6-panel h2 {
+            font-size: 19px;
+            font-weight: 600;
+            letter-spacing: -.5px;
+            margin: 0 0 12px;
+        }
+
+        .ab6-card p {
+            color: var(--muted);
+            font-size: 13px;
+            line-height: 1.8;
+            margin: 0;
+        }
+
+        .ab6-panel {
+            padding: 30px;
+            min-width: 0;
+        }
+
+        .ab6-process {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 16px;
+            margin-top: 28px;
+        }
+
+        .ab6-stage {
+            position: relative;
+            padding: 24px 20px;
+            border: 1px solid var(--border);
+            border-radius: 15px;
+            background: var(--surface);
+        }
+
+        .ab6-stage:not(:last-child)::after {
+            content: "";
+            position: absolute;
+            width: 16px;
+            height: 1px;
+            background: var(--border);
+            left: 100%;
+            top: 50%;
+        }
+
+        .ab6-stage-number {
+            font-size: 12px;
+            color: var(--blue);
+            letter-spacing: 1px;
+            margin-bottom: 16px;
+        }
+
+        .ab6-stage-title {
+            font-size: 16px;
+            font-weight: 600;
+            margin-bottom: 10px;
+        }
+
+        .ab6-stage-description {
+            color: var(--muted);
+            font-size: 12px;
+            line-height: 1.7;
+        }
+
+        .ab6-bottom {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+        }
+
+        .ab6-spec {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            border-bottom: 1px solid var(--border);
+            padding: 17px 0;
+            font-size: 13px;
+            gap: 16px;
+        }
+
+        .ab6-spec:last-child {
+            border-bottom: none;
+        }
+
+        .ab6-spec span {
+            color: var(--muted);
+        }
+
+        .ab6-spec strong {
+            font-weight: 500;
+            text-align: right;
+        }
+
+        .ab6-footer {
+            text-align: center;
+            color: var(--muted);
+            font-size: 11px;
+            line-height: 1.8;
+            padding: 20px 10px;
+        }
+
+        @media(max-width:1100px) {
+            .ab6-grid {
+                grid-template-columns: 1fr 1fr;
+            }
+
+            .ab6-process {
+                grid-template-columns: 1fr 1fr;
+            }
+
+            .ab6-stage::after {
+                display: none;
+            }
+        }
+
+        @media(max-width:700px) {
+
+            .ab6-grid,
+            .ab6-process,
+            .ab6-bottom {
+                grid-template-columns: 1fr;
+            }
+
+            .ab6-hero {
+                padding: 28px;
+                min-height: 280px;
+            }
+        }
+
+        @media(prefers-reduced-motion:reduce) {
+
+            .about-view,
+            .ab6-card {
+                animation: none;
+                transition: none;
+            }
+        }
+    </style>
+
+
+    <script src="adam_about.js"></script>
+
+
+
+
+    <!-- ==================================================
+     ADAM — PREMIUM FINISHING LAYER (Version S6.1)
+     ================================================== -->
+    <style>
+        /* ADAM — UI FUNCTIONAL COMPONENTS & LAYOUT */
+
+        .app {
+            grid-template-columns: minmax(0, 1fr) !important;
+            padding: 22px !important;
+            gap: 0 !important;
+            width: 100%;
+            max-width: none;
+        }
+
+        .workspace {
+            width: 100%;
+            min-width: 0;
+        }
+
+        /* ===== AUTO-HIDING SIDEBAR ===== */
+
+        .app>.sidebar {
+            position: fixed !important;
+            top: 16px !important;
+            bottom: 16px !important;
+            left: 16px !important;
+            width: 252px !important;
+            height: auto !important;
+            z-index: 150;
+            overflow-y: auto;
+            transform: translate3d(calc(-100% - 36px), 0, 0);
+            opacity: 0;
+            visibility: hidden;
+            pointer-events: none;
+            transition:
+                transform .34s cubic-bezier(.2, .8, .2, 1),
+                opacity .24s ease,
+                visibility .34s;
+        }
+
+        body.adam-nav-open .app>.sidebar {
+            transform: translate3d(0, 0, 0);
+            opacity: 1;
+            visibility: visible;
+            pointer-events: auto;
+        }
+
+        #adam-edge-trigger {
+            position: fixed;
+            inset: 0 auto 0 0;
+            width: 12px;
+            z-index: 155;
+        }
+
+        #adam-edge-handle {
+            position: fixed;
+            left: 0;
+            top: 48%;
+            height: 72px;
+            width: 7px;
+            border: 0;
+            padding: 0;
+            border-radius: 0 8px 8px 0;
+            background: rgba(150, 155, 170, .38);
+            opacity: .6;
+            z-index: 156;
+            transition: width .2s, opacity .2s;
+        }
+
+        #adam-edge-handle:hover,
+        #adam-edge-handle:focus-visible {
+            width: 13px;
+            opacity: 1;
+        }
+
+        body.adam-nav-open #adam-edge-handle {
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        .app #navigation {
+            position: relative;
+            isolation: isolate;
+            gap: 5px;
+        }
+
+        .app #navigation button {
+            position: relative;
+            z-index: 1;
+            min-height: 47px;
+            color: var(--muted);
+            border-radius: 12px;
+            background: transparent !important;
+            transition: color .2s ease !important;
+            transform: none !important;
+        }
+
+        .app #navigation button:hover {
+            color: var(--text);
+        }
+
+        .app #navigation button.active {
+            color: var(--text);
+        }
+
+        .app #navigation button.active::before,
+        .app #navigation button[aria-current="page"]::before {
+            display: none !important;
+        }
+
+        #adamNavHighlight {
+            position: absolute;
+            left: 0;
+            top: 0;
+            z-index: 0;
+            pointer-events: none;
+            border-radius: 12px;
+            background: var(--selected);
+            border: 1px solid var(--border);
+            box-shadow: inset 0 1px 0 var(--highlight);
+            transition:
+                transform .3s cubic-bezier(.2, .8, .2, 1),
+                width .3s ease,
+                height .3s ease;
+        }
+
+        #adamNavHighlight::before {
+            content: "";
+            position: absolute;
+            left: 0;
+            top: 25%;
+            bottom: 25%;
+            width: 3px;
+            border-radius: 3px;
+            background: var(--blue);
+        }
+
+        /* ===== TOOLBAR ===== */
+
+        .adam-tools {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .adam-tool {
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 9px 12px;
+            background: var(--surface);
+            color: var(--muted);
+            font-size: 12px;
+            white-space: nowrap;
+            transition:
+                color .2s,
+                background .2s,
+                border-color .2s;
+        }
+
+        .adam-tool:hover,
+        .adam-tool[aria-pressed="true"] {
+            color: var(--text);
+            background: var(--selected);
+            border-color: var(--blue);
+        }
+
+        /* ===== LIQUID SELECTORS ===== */
+
+        .adam-segmented {
+            position: relative !important;
+            isolation: isolate;
+        }
+
+        .adam-liquid-highlight {
+            position: absolute;
+            left: 0;
+            top: 0;
+            z-index: 0;
+            pointer-events: none;
+            border-radius: 9px;
+            background: var(--selected);
+            border: 1px solid var(--border);
+            box-shadow: inset 0 1px 0 var(--highlight);
+            transition:
+                transform .3s cubic-bezier(.2, .85, .2, 1),
+                width .3s ease,
+                height .3s ease;
+        }
+
+        .adam-segmented>button {
+            position: relative;
+            z-index: 1;
+        }
+
+        .adam-segmented>button.active,
+        .adam-segmented>button.selected {
+            background: transparent !important;
+        }
+
+        /* ===== FINANCIAL WIDGETS ===== */
+
+        number-flow {
+            display: inline-block;
+            font-variant-numeric: tabular-nums;
+            line-height: 1;
+        }
+
+        .adam-chart-lg {
+            min-height: 310px;
+        }
+
+        .adam-widget-action {
+            border: 1px solid var(--border);
+            background: var(--surface);
+            color: var(--muted);
+            padding: 7px 11px;
+            border-radius: 10px;
+            font-size: 12px;
+        }
+
+        .adam-widget-action:hover {
+            background: var(--selected);
+            color: var(--text);
+        }
+
+        .glass:fullscreen {
+            background: var(--bg) !important;
+            padding: 36px !important;
+            overflow: auto;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .glass:fullscreen .adam-chart,
+        .glass:fullscreen .chart-wrap,
+        .glass:fullscreen .pf4-chart,
+        .glass:fullscreen .mk-chart {
+            flex: 1;
+            min-height: 50vh;
+        }
+
+        .glass:fullscreen svg {
+            max-height: none !important;
+        }
+
+        /* ===== TOASTS ===== */
+
+        #adam-toast-stack {
+            position: fixed;
+            right: 24px;
+            bottom: 24px;
+            z-index: 300;
+            display: grid;
+            gap: 10px;
+            width: min(360px, calc(100vw - 40px));
+            pointer-events: none;
+        }
+
+        .adam-toast {
+            pointer-events: auto;
+            background: var(--glass);
+            backdrop-filter: blur(28px);
+            border: 1px solid var(--border);
+            border-left: 3px solid var(--blue);
+            border-radius: 16px;
+            padding: 15px 17px;
+            box-shadow: var(--shadow);
+            animation: adam-toast-in .3s ease both;
+        }
+
+        .adam-toast.risk {
+            border-left-color: var(--red);
+        }
+
+        .adam-toast.success {
+            border-left-color: var(--green);
+        }
+
+        .adam-toast strong {
+            display: block;
+            font-size: 13px;
+            margin-bottom: 5px;
+        }
+
+        .adam-toast p {
+            font-size: 12px;
+            color: var(--muted);
+        }
+
+        .adam-toast button {
+            float: right;
+            color: var(--muted);
+            border: 0;
+            background: transparent;
+        }
+
+        @keyframes adam-toast-in {
+            from {
+                opacity: 0;
+                transform: translateY(12px);
+            }
+
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        /* ===== MODALS AND DRAWERS ===== */
+
+        .adam-dialog {
+            color: var(--text);
+            background: var(--glass);
+            border: 1px solid var(--border);
+            border-radius: 22px;
+            backdrop-filter: blur(30px);
+            box-shadow: 0 30px 90px rgba(0, 0, 0, .4);
+        }
+
+        .adam-dialog::backdrop {
+            background: rgba(0, 0, 0, .54);
+            backdrop-filter: blur(5px);
+        }
+
+        #adam-command {
+            width: min(580px, 94vw);
+            margin: 12vh auto auto;
+            padding: 14px;
+        }
+
+        #adam-command-input {
+            width: 100%;
+            font: inherit;
+            font-size: 17px;
+            padding: 17px;
+            border: 0;
+            outline: none;
+            background: transparent;
+            color: var(--text);
+            border-bottom: 1px solid var(--border);
+        }
+
+        #adam-command-results {
+            max-height: 340px;
+            overflow-y: auto;
+            padding: 9px 0;
+        }
+
+        /* Universal Widget Inspector Modal & Affordance */
+        .adam-standard .adam-widget {
+            cursor: pointer;
+            transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease;
+        }
+
+        .adam-standard .adam-widget:hover {
+            transform: translateY(-2px);
+            border-color: rgba(255, 255, 255, 0.22);
+            box-shadow: 0 16px 36px rgba(0, 0, 0, 0.35);
+        }
+
+        .adam-widget-inspect-tag {
+            font-size: 10px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.6px;
+            color: var(--muted);
+            background: rgba(255, 255, 255, 0.05);
+            padding: 3px 8px;
+            border-radius: 6px;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            margin-left: auto;
+            opacity: 0.6;
+            transition: opacity 0.2s, background 0.2s;
+            pointer-events: none;
+        }
+
+        .adam-widget:hover .adam-widget-inspect-tag {
+            opacity: 1;
+            background: rgba(255, 255, 255, 0.12);
+            color: var(--text);
+        }
+
+        #adam-widget-modal {
+            display: none;
+            width: min(840px, 94vw);
+            max-height: 88vh;
+            margin: auto;
+            padding: 0;
+            border-radius: 24px;
+            overflow: hidden;
+            flex-direction: column;
+            border: 1px solid var(--border);
+            background: var(--glass);
+            backdrop-filter: blur(40px);
+            -webkit-backdrop-filter: blur(40px);
+            box-shadow: 0 32px 100px rgba(0, 0, 0, 0.65);
+        }
+
+        #adam-widget-modal[open] {
+            display: flex;
+        }
+
+        #adam-widget-modal::backdrop {
+            background: rgba(0, 0, 0, 0.68);
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+        }
+
+        .adam-modal-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 22px 28px;
+            border-bottom: 1px solid var(--border);
+            background: rgba(255, 255, 255, 0.025);
+        }
+
+        .adam-modal-title-group h3 {
+            margin: 0;
+            font-size: 18px;
+            font-weight: 700;
+            color: var(--text);
+            letter-spacing: -0.3px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .adam-modal-title-group small {
+            display: block;
+            font-size: 11px;
+            color: var(--muted);
+            margin-top: 4px;
+            letter-spacing: 0.3px;
+        }
+
+        .adam-modal-close-btn {
+            background: rgba(255, 255, 255, 0.06);
+            border: 1px solid var(--border);
+            color: var(--text);
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            font-size: 14px;
+            transition: all 0.2s;
+        }
+
+        .adam-modal-close-btn:hover {
+            background: rgba(255, 255, 255, 0.16);
+            transform: scale(1.08);
+        }
+
+        .adam-modal-body {
+            padding: 24px 28px;
+            overflow-y: auto;
+            max-height: calc(88vh - 84px);
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+
+        .adam-modal-grid-2 {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 14px;
+        }
+
+        .adam-modal-grid-3 {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 12px;
+        }
+
+        .adam-modal-grid-4 {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 10px;
+        }
+
+        .adam-modal-stat-box {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            padding: 14px 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+
+        .adam-modal-stat-label {
+            font-size: 11px;
+            color: var(--muted);
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .adam-modal-stat-value {
+            font-size: 19px;
+            font-weight: 700;
+            color: var(--text);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .adam-modal-stat-sub {
+            font-size: 11px;
+            color: var(--muted);
+        }
+
+        .adam-modal-section-title {
+            font-size: 13px;
+            font-weight: 700;
+            color: var(--text);
+            text-transform: uppercase;
+            letter-spacing: 0.6px;
+            margin: 6px 0 2px 0;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .adam-modal-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 12px;
+        }
+
+        .adam-modal-table th {
+            text-align: left;
+            padding: 10px 12px;
+            color: var(--muted);
+            border-bottom: 1px solid var(--border);
+            font-weight: 600;
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .adam-modal-table td {
+            padding: 11px 12px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .adam-badge {
+            display: inline-flex;
+            align-items: center;
+            padding: 3px 8px;
+            border-radius: 6px;
+            font-size: 11px;
+            font-weight: 700;
+        }
+
+        .adam-badge-green {
+            background: rgba(52, 199, 89, 0.15);
+            color: var(--green);
+        }
+
+        .adam-badge-blue {
+            background: rgba(57, 124, 240, 0.15);
+            color: var(--blue);
+        }
+
+        .adam-badge-yellow {
+            background: rgba(255, 159, 10, 0.15);
+            color: var(--yellow);
+        }
+
+        .adam-badge-red {
+            background: rgba(255, 69, 58, 0.15);
+            color: var(--red);
+        }
+
+        .adam-command-option {
+            display: block;
+            width: 100%;
+            padding: 13px;
+            text-align: left;
+            border: 0;
+            border-radius: 10px;
+            color: var(--text);
+            background: transparent;
+        }
+
+        .adam-command-option:hover,
+        .adam-command-option[aria-selected="true"] {
+            background: var(--selected);
+        }
+
+        .adam-command-option small {
+            display: block;
+            color: var(--muted);
+            margin-top: 4px;
+        }
+
+        #adam-position-drawer {
+            margin: 0 0 0 auto;
+            height: 100dvh;
+            max-height: 100dvh;
+            width: min(480px, 100vw);
+            border-radius: 24px 0 0 24px;
+            padding: 30px;
+            overflow-y: auto;
+        }
+
+        .adam-drawer-heading {
+            display: flex;
+            justify-content: space-between;
+            gap: 15px;
+            align-items: center;
+        }
+
+        .adam-drawer-row {
+            display: flex;
+            justify-content: space-between;
+            gap: 15px;
+            padding: 15px 0;
+            border-bottom: 1px solid var(--border);
+            font-size: 13px;
+        }
+
+        .adam-drawer-row span:first-child {
+            color: var(--muted);
+        }
+
+        /* ===== LOADING ===== */
+
+        .adam-loading {
+            position: relative;
+            min-height: 100px;
+        }
+
+        .adam-loading> :not(.adam-skeleton) {
+            opacity: .12;
+        }
+
+        .adam-skeleton {
+            position: absolute;
+            inset: 15px;
+            border-radius: 14px;
+            background: linear-gradient(100deg,
+                    var(--surface) 0%,
+                    var(--selected) 50%,
+                    var(--surface) 100%);
+            background-size: 200% 100%;
+            animation: adam-shimmer 1.7s linear infinite;
+        }
+
+        @keyframes adam-shimmer {
+            to {
+                background-position: -200% 0;
+            }
+        }
+
+        /* ===== PRIVACY & PRESENTATION ===== */
+
+        body.adam-privacy .equity-value,
+        body.adam-privacy .portfolio-metric-value,
+        body.adam-privacy .pf4-number,
+        body.adam-privacy .inspector-pnl,
+        body.adam-privacy .position-row td:last-child,
+        body.adam-privacy [data-sensitive] {
+            filter: blur(9px);
+            user-select: none;
+        }
+
+        body.adam-presentation .top-actions> :not(.adam-tools),
+        body.adam-presentation .notice {
+            display: none !important;
+        }
+
+        #adam-present-exit {
+            display: none;
+            position: fixed;
+            right: 22px;
+            top: 20px;
+            z-index: 230;
+        }
+
+        body.adam-presentation #adam-present-exit {
+            display: block;
+        }
+
+        .adam-connection {
+            font-size: 11px;
+            color: var(--muted);
+        }
+
+        .adam-connection[data-state="connected"] {
+            color: var(--green);
+        }
+
+        .adam-connection[data-state="disconnected"],
+        .adam-connection[data-state="stale"] {
+            color: var(--red);
+        }
+
+        @media (max-width: 1000px) {
+            .adam-tools {
+                gap: 3px;
+            }
+
+            .adam-tool {
+                padding: 8px;
+                font-size: 11px;
+            }
+
+            #adam-edge-trigger {
+                width: 18px;
+            }
+
+            .app {
+                padding: 14px !important;
+            }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+
+            .app>.sidebar,
+            #adamNavHighlight,
+            .adam-liquid-highlight,
+            .adam-toast,
+            .adam-skeleton {
+                transition: none !important;
+                animation: none !important;
+            }
+        }
+    </style>
+
+    <script defer src="./adam-liquid-glass.js"></script>
+    <div class="apple-sheet-backdrop" id="appleSheetBackdrop"></div>
+    <aside class="apple-sheet" id="appleReceiptSheet" aria-hidden="true">
+        <div class="apple-sheet-header">
+            <div>
+                <h2>Trade Verification Receipt</h2>
+                <small class="muted">ADAM V7 Auction &amp; Risk Verification Audit</small>
+            </div>
+            <button class="apple-close-btn" id="closeAppleSheet" aria-label="Close Receipt">✕</button>
+        </div>
+        <div id="appleSheetContent">
+            <!-- Populated on row click -->
+        </div>
+    </aside>
+    <script src="adam-motion.js?v=2"></script>
+    <script src="adam_brain_radar.js?v=20261210_radar"></script>
+    <script src="adam_terminal_monitor.js?v=20261216_v7"></script>
+    <script src="adam_premium_interactions.js?v=20261210_radar"></script>
+
+</body>
+
+</html>

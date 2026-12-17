@@ -8,5 +8,7 @@ __pycache__/
 data/
 logs/
 state/
+dashboard/node_modules/
+dashboard/user_recording.mp4
 *.jsonl
 *.pyc

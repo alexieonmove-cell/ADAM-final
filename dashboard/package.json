@@ -1,0 +1,21 @@
+{
+  "name": "dashboard",
+  "version": "1.0.0",
+  "main": "radar_tactical.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "description": "",
+  "dependencies": {
+    "d3": "^7.9.2",
+    "d3-contour": "^4.0.3",
+    "echarts": "6.1.0",
+    "esbuild": "0.28.2",
+    "gsap": "^3.15.1",
+    "motion": "14.14.0",
+    "number-flow": "0.6.2"
+  }
+}

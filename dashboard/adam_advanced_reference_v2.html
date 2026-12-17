@@ -1,0 +1,581 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ADAM V7 — Advanced Command Centre</title>
+  <link rel="stylesheet" href="./advanced_assets/advanced.css">
+</head>
+<body>
+<div id="adv">
+  <!-- Left-Edge Trigger & Handle for Auto-Hiding Navigation -->
+  <div id="advEdge" aria-hidden="true"></div>
+  <button type="button" id="advHandle" aria-label="Open Advanced navigation" aria-expanded="false"></button>
+
+  <!-- Auto-Hiding Left Sidebar (Overlays main stage without resizing) -->
+  <aside id="advSidebar" aria-label="Advanced navigation">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 28 32" aria-hidden="true">
+        <defs>
+          <linearGradient id="colGrad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#ffffff"/>
+            <stop offset="100%" stop-color="#8b94a0"/>
+          </linearGradient>
+        </defs>
+        <rect x="2" y="10" width="5.2" height="17" rx="1.6" fill="url(#colGrad)" opacity="0.88"/>
+        <rect x="11" y="2" width="5.8" height="27" rx="1.8" fill="#ffffff"/>
+        <rect x="20.5" y="7" width="5.2" height="21" rx="1.6" fill="url(#colGrad)" opacity="0.92"/>
+      </svg>
+      <div>
+        <div class="brand-name">ADAM</div>
+        <div class="brand-sub">Intelligence Core</div>
+      </div>
+    </div>
+
+    <nav id="advNav">
+      <button class="current" data-route="Command Centre" aria-current="page">
+        <span class="nav-ico-wrap"><svg viewBox="0 0 24 24"><path d="M4 10.5 12 4l8 6.5V20h-5.5v-5.5h-5V20H4z"/></svg></span>
+        <span>Command Centre</span>
+      </button>
+      <button data-route="Market Observatory">
+        <span class="nav-ico-wrap"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.5 12h17M12 3c-4.2 3.8-4.2 14.2 0 18 4.2-3.8 4.2-14.2 0-18"/></svg></span>
+        <span>Market Observatory</span>
+      </button>
+      <button data-route="Intelligence Engine">
+        <span class="nav-ico-wrap"><svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4"/></svg></span>
+        <span>Intelligence Engine</span>
+      </button>
+      <button data-route="Strategy Lab">
+        <span class="nav-ico-wrap"><svg viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5z"/><path d="m3 12 9 5 9-5"/><path d="m3 16 9 5 9-5"/></svg></span>
+        <span>Strategy Lab</span>
+      </button>
+      <button data-route="Risk &amp; Controls">
+        <span class="nav-ico-wrap"><svg viewBox="0 0 24 24"><path d="M12 3 5 6.5v5.5c0 4.8 3 8.1 7 9.8 4-1.7 7-5 7-9.8V6.5L12 3z"/><path d="m9 12 2.2 2.2L15.5 10"/></svg></span>
+        <span>Risk &amp; Controls</span>
+      </button>
+      <button data-route="Scanner Control">
+        <span class="nav-ico-wrap"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></span>
+        <span>Scanner Control</span>
+      </button>
+      <button data-route="Analytics Suite">
+        <span class="nav-ico-wrap"><svg viewBox="0 0 24 24"><path d="M4 20V11M9.5 20V5M15 20v-7M20.5 20V8"/></svg></span>
+        <span>Analytics Suite</span>
+      </button>
+      <button data-route="Research Lab">
+        <span class="nav-ico-wrap"><svg viewBox="0 0 24 24"><path d="M9 3h6M10.5 3v6l-5.2 9.2c-.6 1.1.2 2.3 1.4 2.3h10.6c1.2 0 2-1.2 1.4-2.3L13.5 9V3"/><path d="M7.5 15.5h9"/></svg></span>
+        <span>Research Lab</span>
+      </button>
+      <button data-route="System Telemetry">
+        <span class="nav-ico-wrap"><svg viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 4 12 2.5-6h5"/></svg></span>
+        <span>System Telemetry</span>
+      </button>
+      <button data-route="Journal &amp; Events">
+        <span class="nav-ico-wrap"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/></svg></span>
+        <span>Journal &amp; Events</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-lower">
+      <div class="sidebar-art" aria-hidden="true"></div>
+      <div class="sidebar-version">
+        ADAM V7
+        <small><i class="live-dot"></i>Advanced Mode</small>
+      </div>
+      <div class="mode-toggle">
+        <a id="simpleLink" href="/">Simple</a>
+        <span class="selected">Advanced</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Command Centre Stage -->
+  <main id="advMain">
+    <!-- Overhead Observatory Architectural Dome Backdrop (centered above hero globe) -->
+    <div class="observatory-backdrop" aria-hidden="true"></div>
+    <header class="top">
+      <div class="top-left">
+        <div class="top-title" id="pageTitle">Command Centre</div>
+        <div class="top-sub-row">
+          <div class="top-sub" title="Live read-only V7 telemetry">Global Market Intelligence · V7 Auction &amp; Value Area Matrix · Live Operations</div>
+        </div>
+      </div>
+
+      <div class="top-right">
+        <a id="advSimpleSwitchBtn" href="/" style="display:inline-flex;align-items:center;gap:6px;padding:7px 13px;border-radius:10px;background:rgba(46,160,255,0.14);border:1px solid rgba(46,160,255,0.42);color:#e6f2ff;font-size:12px;font-weight:700;text-decoration:none;white-space:nowrap;" title="Switch smoothly back to Simple Standard View">← Simple</a>
+        <div class="sys-chips" title="Live V7 Runner &amp; Engine Telemetry">
+          <div class="sys-chip">
+            <small>Engine</small>
+            <strong id="advChipEngine">
+              <svg class="chip-ico" viewBox="0 0 24 24"><path d="m12 3 8 4.5-8 4.5-8-4.5 8-4.5z"/><path d="m4 12 8 4.5 8-4.5"/><path d="m4 16.5 8 4.5 8-4.5"/></svg>
+              SWING+SCALP
+            </strong>
+          </div>
+          <div class="sys-chip" id="advScannerToggleChip" style="cursor:pointer;" title="Click to Start / Stop Scanner">
+            <small>Scanner</small>
+            <strong class="ok" id="advChipScanner"><i class="dot-live"></i>Running</strong>
+          </div>
+          <div class="sys-chip">
+            <small>Equity</small>
+            <strong id="advChipCycle">--</strong>
+          </div>
+          <div class="sys-chip">
+            <small>Next Sweep</small>
+            <strong id="advChipNextSweep">--</strong>
+          </div>
+        </div>
+
+        <div class="clock">
+          <strong id="utcClock">UTC --:--:--</strong>
+          <small id="utcDate">UTC Time</small>
+        </div>
+
+        <div class="header-icons">
+          <button class="header-icon" type="button" title="Alerts (Visual Preview)" aria-label="Notifications">
+            <svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          </button>
+          <button class="header-icon" type="button" title="Display Preferences (Visual Preview)" aria-label="Settings">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="stage" id="commandStage">
+      <!-- ROW 1 LEFT: Global Market Observatory Hero -->
+      <section class="hero" aria-label="Global Market Observatory">
+        <div class="top-col">
+          <div class="context-item">
+            <span>Global Market State</span>
+            <div class="context-val ok">
+              Trending
+              <svg class="kpi-svg" viewBox="0 0 24 16" fill="none">
+                <path d="M2 13 8.5 7.5 13 10.5 21 3" stroke="#39e59b" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M16 3h5v5" stroke="#39e59b" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </div>
+          </div>
+
+          <div class="context-item">
+            <span>Liquidity</span>
+            <div class="context-val">
+              High
+              <svg class="kpi-svg" viewBox="0 0 22 16" fill="none">
+                <rect x="2" y="10" width="3" height="5" rx="0.8" fill="#39e59b"/>
+                <rect x="7" y="7" width="3" height="8" rx="0.8" fill="#39e59b"/>
+                <rect x="12" y="4" width="3" height="11" rx="0.8" fill="#39e59b"/>
+                <rect x="17" y="1" width="3" height="14" rx="0.8" fill="#39e59b"/>
+              </svg>
+            </div>
+          </div>
+
+          <div class="context-item">
+            <span>Volatility (ATR)</span>
+            <div class="context-val">
+              Normal
+              <svg class="kpi-svg" viewBox="0 0 24 16" fill="none">
+                <path d="M2 11 7 5l5 7 5-8 5 4" stroke="#39e59b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </div>
+          </div>
+
+          <div class="context-item">
+            <span>Active Session</span>
+            <div class="context-val session-val">
+              <i class="dot-live"></i>
+              <span id="activeSessionLabel">Checking</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="globe-stage" id="globeStage">
+          <!-- Vector Night-Earth fallback if WebGL is disabled -->
+          <img class="earth-poster" alt="Static night Earth globe fallback"
+               src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 320'%3E%3Cdefs%3E%3CradialGradient id='g' cx='40%25' cy='35%25' r='60%25'%3E%3Cstop offset='0%25' stop-color='%231d5b9e'/%3E%3Cstop offset='65%25' stop-color='%23091d38'/%3E%3Cstop offset='100%25' stop-color='%23030812'/%3E%3C/radialGradient%3E%3C/defs%3E%3Ccircle cx='180' cy='150' r='108' fill='url(%23g)' stroke='%236cc6ff' stroke-width='2.5'/%3E%3Cellipse cx='180' cy='282' rx='112' ry='14' fill='none' stroke='%236dd4ff' stroke-width='2' opacity='.75'/%3E%3C/svg%3E">
+          <canvas class="earth-canvas" id="earthCanvas" aria-label="Interactive rotating 3D Earth"></canvas>
+          <div class="globe-caption">Globe rotates · Drag to explore · Indicative session hours</div>
+        </div>
+
+        <div class="top-col" id="sessions">
+          <!-- London: Big Ben -->
+          <div class="session" data-city="London">
+            <svg class="landmark-ico" viewBox="0 0 24 28">
+              <path d="M12 2v3M10 7l2-2 2 2v3h-4V7zM9 10h6v15H9zM12 13.5a1.8 1.8 0 1 0 0 .01M7 25h10"/>
+            </svg>
+            <div>
+              <strong>London</strong>
+              <small><i class="s-dot"></i><span class="session-status-text">Checking...</span></small>
+            </div>
+          </div>
+
+          <!-- New York: Empire State Building -->
+          <div class="session" data-city="New York">
+            <svg class="landmark-ico" viewBox="0 0 24 28">
+              <path d="M12 1v4M10.5 5h3v3h-3zM9 8h6v5H9zM7.5 13h9v12h-9zM5.5 25h13"/>
+            </svg>
+            <div>
+              <strong>New York</strong>
+              <small><i class="s-dot"></i><span class="session-status-text">Checking...</span></small>
+            </div>
+          </div>
+
+          <!-- Tokyo: Tokyo Tower -->
+          <div class="session" data-city="Tokyo">
+            <svg class="landmark-ico" viewBox="0 0 24 28">
+              <path d="M12 2v5M10.5 9h3M9 17h6M12 7 7 25M12 7l5 18M5.5 25h13"/>
+            </svg>
+            <div>
+              <strong>Tokyo</strong>
+              <small><i class="s-dot"></i><span class="session-status-text">Checking...</span></small>
+            </div>
+          </div>
+
+          <!-- Sydney: Opera House -->
+          <div class="session" data-city="Sydney">
+            <svg class="landmark-ico" viewBox="0 0 24 28">
+              <path d="M3 22h18M4 22c1-6 4-10 7-11 0 4-1 8-1 11M10 22c1-7 4-12 8-14 0 5-1 10-1 14M16 22c1-4 3-7 5-8"/>
+            </svg>
+            <div>
+              <strong>Sydney</strong>
+              <small><i class="s-dot"></i><span class="session-status-text">Checking...</span></small>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ROW 1 CENTER: Market Matrix (12) -->
+      <section class="glass p matrix">
+        <div class="panel-head">
+          <h2>Market Matrix (12)</h2>
+        </div>
+        <div class="matrix-controls" id="matrixFilters">
+          <button data-filter="all" aria-pressed="true">All</button>
+          <button data-filter="accept" aria-pressed="false">Accept (3)</button>
+          <button data-filter="watch" aria-pressed="false">Watch (4)</button>
+          <button data-filter="reject" aria-pressed="false">Reject (5)</button>
+        </div>
+        <div class="matrix-scroll">
+          <table aria-label="Illustrative market matrix">
+            <thead>
+              <tr>
+                <th>Instrument</th>
+                <th>Bias</th>
+                <th>Conv.</th>
+                <th>Regime</th>
+                <th>State</th>
+              </tr>
+            </thead>
+            <tbody id="marketBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ROW 1 RIGHT: Decision Intelligence Feed -->
+      <section class="glass p decision">
+        <div class="panel-head">
+          <div>
+            <h2>Decision Intelligence Feed</h2>
+            <div class="desc">Recorded Reasoning &amp; Execution Log</div>
+          </div>
+          <button type="button" class="feed-filter-btn" id="feedFilterBtn" title="Cycle filter (All / Accept / Watch / Reject)" aria-label="Filter decision events">
+            <svg viewBox="0 0 24 24"><path d="M3 5h18l-7 8v6l-4 2v-8L3 5z"/></svg>
+          </button>
+        </div>
+        <div class="decision-feed" id="decisionFeed"></div>
+      </section>
+
+      <!-- ROW 2 LEFT: Market Dynamics Theatre -->
+      <section class="glass theatre">
+        <div class="panel-head">
+          <div>
+            <h2>Market Dynamics Theatre</h2>
+            <div class="desc">Cross-Market Activity · Momentum · Volatility · Regime Flow</div>
+          </div>
+          <div class="theatre-controls" id="theatreControls">
+            <button data-layer="momentum" aria-pressed="false"><i></i>Momentum</button>
+            <button data-layer="volatility" aria-pressed="false"><i></i>Volatility</button>
+            <button class="active" data-layer="liquidity" aria-pressed="true"><i></i>Liquidity</button>
+          </div>
+        </div>
+        <div class="theatre-stage">
+          <canvas id="waveCanvas" aria-label="Animated 3D particle ridge wave mesh"></canvas>
+          <div class="wave-labels" id="waveLabels"></div>
+        </div>
+      </section>
+
+      <!-- ROW 2 CENTER: Currency Influence Network -->
+      <section class="glass network">
+        <div class="panel-head">
+          <div>
+            <h2>Currency Influence Network</h2>
+            <div class="desc">Relative Strength &amp; Market Relationships</div>
+          </div>
+        </div>
+        <svg id="networkSvg" viewBox="0 0 250 194" role="img" aria-label="Interactive currency influence network">
+          <defs>
+            <filter id="greenGlow" x="-50%" y="-50%" width="200%" height="200%">
+              <feGaussianBlur stdDeviation="6.5" result="blur"/>
+              <feMerge>
+                <feMergeNode in="blur"/>
+                <feMergeNode in="SourceGraphic"/>
+              </feMerge>
+            </filter>
+            <radialGradient id="networkNebula" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stop-color="#35e89a" stop-opacity="0.28"/>
+              <stop offset="55%" stop-color="#1ca86e" stop-opacity="0.08"/>
+              <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+            </radialGradient>
+            <radialGradient id="nodeCoreGrad" cx="42%" cy="34%" r="65%">
+              <stop offset="0%" stop-color="#58ffb4" stop-opacity="0.72"/>
+              <stop offset="52%" stop-color="#164e35" stop-opacity="0.95"/>
+              <stop offset="100%" stop-color="#0b1f17"/>
+            </radialGradient>
+            <radialGradient id="nodeDarkGrad" cx="35%" cy="28%" r="72%">
+              <stop offset="0%" stop-color="#343b44"/>
+              <stop offset="55%" stop-color="#14181d"/>
+              <stop offset="100%" stop-color="#06080a"/>
+            </radialGradient>
+            <linearGradient id="spokeGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#7ef9c0" stop-opacity="0.92"/>
+              <stop offset="100%" stop-color="#9aa7b6" stop-opacity="0.45"/>
+            </linearGradient>
+          </defs>
+
+          <!-- Radiant ambient nebula + orbital rings -->
+          <circle cx="125" cy="97" r="88" fill="url(#networkNebula)"/>
+          <circle cx="125" cy="97" r="76" fill="none" stroke="rgba(255,255,255,0.15)" stroke-dasharray="2.5 5"/>
+          <circle cx="125" cy="97" r="46" fill="none" stroke="rgba(88, 240, 175, 0.24)"/>
+
+          <!-- Spokes -->
+          <line class="spoke" x1="125" y1="97" x2="125" y2="25"/>
+          <line class="spoke" x1="125" y1="97" x2="188" y2="56"/>
+          <line class="spoke" x1="125" y1="97" x2="199" y2="128"/>
+          <line class="spoke" x1="125" y1="97" x2="162" y2="169"/>
+          <line class="spoke" x1="125" y1="97" x2="88" y2="169"/>
+          <line class="spoke" x1="125" y1="97" x2="51" y2="128"/>
+          <line class="spoke" x1="125" y1="97" x2="62" y2="56"/>
+
+          <!-- Currency Orbs with glass specular sheen -->
+          <g class="netnode core" data-currency="USD"><circle class="orb" cx="125" cy="97" r="29"/><text x="125" y="97" font-size="14">USD</text></g>
+          <g class="netnode" data-currency="EUR"><circle class="orb" cx="125" cy="25" r="19"/><path d="M113 18a14 14 0 0 1 24 0" fill="none" stroke="rgba(255,255,255,0.38)" stroke-width="1"/><text x="125" y="25">EUR</text></g>
+          <g class="netnode" data-currency="GBP"><circle class="orb" cx="188" cy="56" r="19"/><path d="M176 49a14 14 0 0 1 24 0" fill="none" stroke="rgba(255,255,255,0.38)" stroke-width="1"/><text x="188" y="56">GBP</text></g>
+          <g class="netnode" data-currency="AUD"><circle class="orb" cx="199" cy="128" r="19"/><path d="M187 121a14 14 0 0 1 24 0" fill="none" stroke="rgba(255,255,255,0.38)" stroke-width="1"/><text x="199" y="128">AUD</text></g>
+          <g class="netnode" data-currency="CAD"><circle class="orb" cx="162" cy="169" r="19"/><path d="M150 162a14 14 0 0 1 24 0" fill="none" stroke="rgba(255,255,255,0.38)" stroke-width="1"/><text x="162" y="169">CAD</text></g>
+          <g class="netnode" data-currency="CHF"><circle class="orb" cx="88" cy="169" r="19"/><path d="M76 162a14 14 0 0 1 24 0" fill="none" stroke="rgba(255,255,255,0.38)" stroke-width="1"/><text x="88" y="169">CHF</text></g>
+          <g class="netnode" data-currency="JPY"><circle class="orb" cx="51" cy="128" r="19"/><path d="M39 121a14 14 0 0 1 24 0" fill="none" stroke="rgba(255,255,255,0.38)" stroke-width="1"/><text x="51" y="128">JPY</text></g>
+          <g class="netnode" data-currency="NZD"><circle class="orb" cx="62" cy="56" r="19"/><path d="M50 49a14 14 0 0 1 24 0" fill="none" stroke="rgba(255,255,255,0.38)" stroke-width="1"/><text x="62" y="56">NZD</text></g>
+        </svg>
+      </section>
+
+      <!-- ROW 2 RIGHT: Currency Status -->
+      <section class="glass scan">
+        <div class="panel-head"><h2>Currency Status</h2></div>
+        <div class="scan-ring-wrap">
+          <svg class="scan-ring-svg" viewBox="0 0 100 100">
+            <defs>
+              <linearGradient id="scanArcGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#2ee899"/>
+                <stop offset="50%" stop-color="#58f7ba"/>
+                <stop offset="100%" stop-color="#20c882"/>
+              </linearGradient>
+            </defs>
+            <circle cx="50" cy="50" r="41" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="10"/>
+            <circle cx="50" cy="50" r="41" fill="none" stroke="url(#scanArcGrad)" stroke-width="10"/>
+          </svg>
+          <div class="scan-ring-center">
+            <strong>12 / 12</strong>
+            <span>Pairs Scanned</span>
+          </div>
+        </div>
+        <div class="scan-line"><span>Scan Cycle</span><strong>#2481</strong></div>
+        <div class="scan-line"><span>Last Sweep</span><strong>10:24:31</strong></div>
+        <div class="scan-line"><span>Next Sweep</span><strong>00:00:42</strong></div>
+        <div class="scan-line"><span>Engine</span><strong>Swing</strong></div>
+        <div class="scan-line"><span>Accept</span><strong class="ok">3</strong></div>
+        <div class="scan-line"><span>Watch</span><strong class="warn">4</strong></div>
+        <div class="scan-line"><span>Reject</span><strong class="bad">5</strong></div>
+      </section>
+
+      <!-- ROW 3 LEFT: Focus Instrument -->
+      <section class="glass focus">
+        <div class="panel-head">
+          <h2>
+            <svg class="panel-ico" viewBox="0 0 24 24" fill="#f5c74f">
+              <path d="M12 2l2.9 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14l-5-4.87 7.1-1.01L12 2z"/>
+            </svg>
+            Focus Instrument — <span id="focusSymbol">EURUSD</span>
+          </h2>
+        </div>
+        <div class="tabs" id="focusTabs">
+          <button class="active" data-tab="Structure">Structure</button>
+          <button data-tab="Volume Profile">Volume Profile</button>
+          <button data-tab="Order Flow">Order Flow</button>
+          <button data-tab="HTF Context">HTF Context</button>
+        </div>
+        <div class="chart-wrap">
+          <svg id="focusChart" viewBox="0 0 360 128" preserveAspectRatio="none" role="img" aria-label="Illustrative focus instrument price and volume profile"></svg>
+        </div>
+      </section>
+
+      <!-- ROW 3 MID-LEFT: Market Regime Spectrum with Mini Illuminated Earth Dome -->
+      <section class="glass regime">
+        <div class="panel-head">
+          <h2>Market Regime Spectrum</h2>
+          <button type="button" class="info-btn" title="Regime blend across trending, volatile, ranging and quiet states" aria-label="Market regime info">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>
+            </svg>
+          </button>
+        </div>
+        <div class="regime-inner">
+          <svg class="regime-svg" viewBox="0 0 300 146">
+            <defs>
+              <filter id="regimeGlow" x="-20%" y="-20%" width="140%" height="140%">
+                <feGaussianBlur stdDeviation="2.5" result="b"/>
+                <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+              </filter>
+            </defs>
+            <g id="regimeArcSegments"></g>
+            <g fill="#f0f2f5" font-size="11.5" font-weight="500">
+              <text x="48" y="15" text-anchor="middle">Trending</text>
+              <text x="48" y="29" text-anchor="middle" font-weight="700">50%</text>
+              <text x="252" y="15" text-anchor="middle">Volatile</text>
+              <text x="252" y="29" text-anchor="middle" font-weight="700">18%</text>
+              <text x="24" y="126" text-anchor="middle">Ranging</text>
+              <text x="24" y="140" text-anchor="middle" font-weight="700">24%</text>
+              <text x="276" y="126" text-anchor="middle">Quiet</text>
+              <text x="276" y="140" text-anchor="middle" font-weight="700">8%</text>
+            </g>
+          </svg>
+          <div class="regime-earth-clip" aria-hidden="true">
+            <canvas id="regimeEarth"></canvas>
+          </div>
+        </div>
+      </section>
+
+      <!-- ROW 3 MID-RIGHT: Risk & Exposure -->
+      <section class="glass risk">
+        <div class="panel-head">
+          <h2>
+            <svg class="panel-ico" viewBox="0 0 24 24" fill="none" stroke="#dce2e8" stroke-width="1.8">
+              <path d="M12 2.5 4.5 6v6c0 4.6 3.1 8 7.5 9.5 4.4-1.5 7.5-4.9 7.5-9.5V6L12 2.5z"/>
+              <path d="m9 12 2 2 4-4"/>
+            </svg>
+            Risk &amp; Exposure
+          </h2>
+        </div>
+        <div class="risk-inner">
+          <div class="risk-svg-wrap">
+            <svg viewBox="0 0 112 112">
+              <defs>
+                <linearGradient id="riskArcGrad" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#39e59b"/>
+                  <stop offset="100%" stop-color="#7ef9ce"/>
+                </linearGradient>
+              </defs>
+              <circle cx="56" cy="56" r="45" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="13"/>
+              <!-- 27% of 2*PI*45 (~283px) = 76px -->
+              <circle cx="56" cy="56" r="45" fill="none" stroke="url(#riskArcGrad)" stroke-width="13"
+                      stroke-dasharray="76 283" stroke-linecap="round"/>
+            </svg>
+            <div class="risk-center">
+              <strong>27%</strong>
+              <small>Risk Used</small>
+            </div>
+          </div>
+          <div>
+            <div class="risk-metric"><span>Daily Loss Limit</span><strong>1.50%</strong></div>
+            <div class="risk-metric"><span>Current Drawdown</span><strong>0.00%</strong></div>
+            <div class="risk-metric"><span>Open Exposure</span><strong>$0</strong></div>
+            <div class="risk-metric"><span>Margin Usage</span><strong>0.0%</strong></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ROW 3 RIGHT: System Telemetry -->
+      <section class="glass telemetry">
+        <div class="panel-head">
+          <h2>
+            <svg class="panel-ico" viewBox="0 0 24 24" fill="none" stroke="#39e59b" stroke-width="2">
+              <path d="M2 12h4l2.5-6 4 12 2.5-6h7"/>
+            </svg>
+            System Telemetry
+          </h2>
+          <span class="tel-header-status" title="Simulated telemetry in Visual Preview mode">
+            — All Systems Operational
+          </span>
+        </div>
+
+        <div class="system-line">
+          <span class="tel-name">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12h8M12 8v8"/></svg>
+            OANDA Feed
+          </span>
+          <span class="tel-state"><i></i>Online</span>
+          <small>42 ms</small>
+        </div>
+
+        <div class="system-line">
+          <span class="tel-name">
+            <svg viewBox="0 0 24 24"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3z"/><path d="M12 12 4 7.5M12 12l8-4.5M12 12v9"/></svg>
+            MT5 Bridge
+          </span>
+          <span class="tel-state"><i></i>Connected</span>
+          <small>38 ms</small>
+        </div>
+
+        <div class="system-line">
+          <span class="tel-name">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5"/></svg>
+            Scanner Engine
+          </span>
+          <span class="tel-state"><i></i>Running</span>
+          <small>—</small>
+        </div>
+
+        <div class="system-line">
+          <span class="tel-name">
+            <svg viewBox="0 0 24 24"><path d="M12 3 5 6.5v5.5c0 4.5 2.8 7.6 7 9.5 4.2-1.9 7-5 7-9.5V6.5L12 3z"/></svg>
+            Data Integrity
+          </span>
+          <span class="tel-state"><i></i>100%</span>
+          <small>—</small>
+        </div>
+
+        <div class="system-line">
+          <span class="tel-name">
+            <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>
+            Event Journal
+          </span>
+          <span class="tel-state"><i></i>Writing (WAL)</span>
+          <small>—</small>
+        </div>
+      </section>
+
+      <!-- ROW 4 BOTTOM BAR: Live Events Timeline -->
+      <section class="glass timeline">
+        <h2>
+          <svg class="panel-ico" viewBox="0 0 24 24" fill="none" stroke="#dce2e8" stroke-width="1.75">
+            <path d="m12 3 9 4.5-9 4.5-9-4.5L12 3z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/>
+          </svg>
+          Live Events Timeline
+        </h2>
+        <div class="timeline-items" id="timelineItems"></div>
+        <button type="button" id="journalButton" class="journal-button">Full Event Journal →</button>
+      </section>
+    </div>
+
+    <!-- Sub-view placeholder banner (Isolated Advanced Routing) -->
+    <section class="glass" id="otherPage">
+      <h2 id="otherTitle" style="justify-content:center;font-size:24px;margin-bottom:8px;">Module</h2>
+      <p class="desc">Advanced Intelligence Sub-Module · Ready for Data Integration</p>
+    </section>
+    <div class="banner">ADAM V7 Live Telemetry · Strictly Read-Only Command Centre (Click Scanner chip to Start/Stop via KILL_SWITCH)</div>
+  </main>
+</div>
+
+<script src="./advanced_assets/advanced.js"></script>
+<script src="./advanced_assets/theatre.js"></script>
+<script src="./advanced_assets/regime_globe.js"></script>
+<script type="module" src="./advanced_assets/globe.js"></script>
+</body>
+</html>
