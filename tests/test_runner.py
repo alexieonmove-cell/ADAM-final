@@ -13,7 +13,7 @@ import pytest
 import requests
 import yaml
 
-from core.types import BrainState
+from core.types import BrainState, OrderPlan, ScoreResult, SymbolSpec
 from execution import mt5_worker, oanda_download
 from execution.mt5_worker import (
     ACCOUNT_TRADE_MODE_DEMO,
@@ -720,6 +720,9 @@ def _make_runner_config(
     scalp_interval_seconds: float = 120.0,
     swing_interval_seconds: float = 300.0,
     mode_stagger_seconds: float = 15.0,
+    align_to_bar_close: bool = True,
+    max_scalp_signal_age_seconds: float = 60.0,
+    max_swing_signal_age_seconds: float = 120.0,
 ) -> RunnerConfig:
     eff_state = None if use_default_state_path else (state_path or (tmp_path / "state" / "runtime_state.json"))
     return RunnerConfig(
@@ -736,6 +739,9 @@ def _make_runner_config(
         scalp_interval_seconds=scalp_interval_seconds,
         swing_interval_seconds=swing_interval_seconds,
         mode_stagger_seconds=mode_stagger_seconds,
+        align_to_bar_close=align_to_bar_close,
+        max_scalp_signal_age_seconds=max_scalp_signal_age_seconds,
+        max_swing_signal_age_seconds=max_swing_signal_age_seconds,
         dry_run=dry_run,
         once=once,
         max_cycles=max_cycles,
@@ -801,10 +807,13 @@ def test_no_top_level_metatrader5_import_and_cli_defaults() -> None:
     assert parsed.lock_path == Path("state/runner.lock")
     assert parsed.local_data_dir == Path("data/oanda")
     assert parsed.settle_seconds == pytest.approx(2.0)
-    assert parsed.pair_delay_seconds == pytest.approx(3.0)
+    assert parsed.pair_delay_seconds == pytest.approx(0.5)
     assert parsed.scalp_interval_seconds == pytest.approx(120.0)
     assert parsed.swing_interval_seconds == pytest.approx(300.0)
     assert parsed.mode_stagger_seconds == pytest.approx(15.0)
+    assert parsed.align_to_bar_close is True
+    assert parsed.max_scalp_signal_age_seconds == pytest.approx(60.0)
+    assert parsed.max_swing_signal_age_seconds == pytest.approx(120.0)
     assert parsed.dry_run is False
     assert parsed.once is False
     assert parsed.max_cycles is None
@@ -834,6 +843,11 @@ def test_no_top_level_metatrader5_import_and_cli_defaults() -> None:
             "240",
             "--mode-stagger-seconds",
             "10",
+            "--no-align-to-bar-close",
+            "--max-scalp-signal-age-seconds",
+            "45",
+            "--max-swing-signal-age-seconds",
+            "90",
             "--allow-real",
         ]
     )
@@ -847,6 +861,9 @@ def test_no_top_level_metatrader5_import_and_cli_defaults() -> None:
     assert custom.scalp_interval_seconds == pytest.approx(90.0)
     assert custom.swing_interval_seconds == pytest.approx(240.0)
     assert custom.mode_stagger_seconds == pytest.approx(10.0)
+    assert custom.align_to_bar_close is False
+    assert custom.max_scalp_signal_age_seconds == pytest.approx(45.0)
+    assert custom.max_swing_signal_age_seconds == pytest.approx(90.0)
     assert custom.allow_real is True
 
 
@@ -1551,7 +1568,9 @@ def test_kill_switch_halts_run_forever_and_swing_mode_never_mutates_config_file(
 
     session = FakeOandaSession(bars, available_until=BASE_TUE + timedelta(hours=10))
     backend = FakeMt5Backend()
-    runner_cfg = _make_runner_config(tmp_path, cfg_path, mode="swing", settle_seconds=1.0)
+    runner_cfg = _make_runner_config(
+        tmp_path, cfg_path, mode="swing", settle_seconds=1.0, align_to_bar_close=False
+    )
     runner = _make_runner(
         runner_cfg,
         strategy_cfg=None,  # Load from cfg_path on disk!
@@ -2065,6 +2084,7 @@ def test_paced_dual_mode_cadence_stagger_and_closed_bar_idempotency(
         scalp_interval_seconds=120.0,
         swing_interval_seconds=300.0,
         mode_stagger_seconds=15.0,
+        align_to_bar_close=False,
         max_cycles=4,
     )
     runner = _make_runner(runner_cfg, cfg, backend, session, clock_fn=clock.now, sleep_fn=clock.sleep)
@@ -2104,6 +2124,7 @@ def test_wake_recovery_app_change_guards_and_single_instance_lockfile(
         cfg_path,
         mode="scalp",
         scalp_interval_seconds=10.0,
+        align_to_bar_close=False,
         max_cycles=4,
     )
 
@@ -2205,6 +2226,7 @@ def test_sweep_heartbeat_stdout_events_and_secret_redaction(
         scalp_interval_seconds=120.0,
         swing_interval_seconds=300.0,
         mode_stagger_seconds=15.0,
+        align_to_bar_close=False,
         max_cycles=2,
     )
     runner = _make_runner(runner_cfg, cfg, backend, session, clock_fn=clock.now, sleep_fn=clock.sleep)
@@ -2511,6 +2533,239 @@ def test_stage1_auto_breakeven_on_t1_profit_idempotency_loss_guard_and_dry_run(
     assert len(dry_events) == 1
     assert dry_events[0]["details"]["dry_run"] is True
     assert dry_events[0]["details"]["status"] == "DRY_RUN"
+
+
+def test_bar_close_aligned_scheduling_m5_m15_and_rollovers() -> None:
+    """Clock-synced scheduler aligns Scalp to M5+4s and Swing to M15+18s across hour/day rollovers."""
+    from execution.runner import next_aligned_sweep_utc
+
+    assert next_aligned_sweep_utc(
+        datetime(2026, 12, 18, 10, 0, 2, tzinfo=UTC), "scalp", 5
+    ) == datetime(2026, 12, 18, 10, 0, 4, tzinfo=UTC)
+    assert next_aligned_sweep_utc(
+        datetime(2026, 12, 18, 10, 0, 4, tzinfo=UTC), "scalp", 5
+    ) == datetime(2026, 12, 18, 10, 5, 4, tzinfo=UTC)
+    assert next_aligned_sweep_utc(
+        datetime(2026, 12, 18, 10, 59, 5, tzinfo=UTC), "scalp", 5
+    ) == datetime(2026, 12, 18, 11, 0, 4, tzinfo=UTC)
+    assert next_aligned_sweep_utc(
+        datetime(2026, 12, 18, 23, 55, 10, tzinfo=UTC), "scalp", 5
+    ) == datetime(2026, 12, 19, 0, 0, 4, tzinfo=UTC)
+
+    assert next_aligned_sweep_utc(
+        datetime(2026, 12, 18, 10, 0, 10, tzinfo=UTC), "swing", 15
+    ) == datetime(2026, 12, 18, 10, 0, 18, tzinfo=UTC)
+    assert next_aligned_sweep_utc(
+        datetime(2026, 12, 18, 10, 0, 18, tzinfo=UTC), "swing", 15
+    ) == datetime(2026, 12, 18, 10, 15, 18, tzinfo=UTC)
+    assert next_aligned_sweep_utc(
+        datetime(2026, 12, 18, 23, 59, 0, tzinfo=UTC), "swing", 15
+    ) == datetime(2026, 12, 19, 0, 0, 18, tzinfo=UTC)
+
+
+def test_bar_close_aligned_run_forever_and_wake_recovery(tmp_path: Path) -> None:
+    """Aligned dual-mode run_forever runs Scalp M5+4s, Swing M15+18s, and resets on wake."""
+    cfg = _make_test_strategy_config(scalp_enabled=True, swing_enabled=True, scalp_window=24, swing_window=24)
+    cfg_path = _write_yaml(tmp_path / "config.yaml", cfg)
+    start_t = BASE_TUE
+    bars = [
+        _m1_ba_bar(
+            start_t + timedelta(minutes=i),
+            1.1020 + ((i % 15) - 7) * 0.00005,
+            1.1025 + ((i % 15) - 7) * 0.00005,
+            1.1015 + ((i % 15) - 7) * 0.00005,
+            1.1021 + ((i % 15) - 7) * 0.00005,
+            volume=30,
+        )
+        for i in range(660)
+    ]
+    t0 = start_t + timedelta(hours=10, minutes=0, seconds=0)
+    clock = MutableFakeClock(t0)
+    backend = FakeMt5Backend()
+    session = FakeOandaSession(bars, available_until=start_t + timedelta(hours=11))
+    jumped = {"done": False}
+
+    def wake_sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        if not jumped["done"] and clock.current >= t0 + timedelta(seconds=20):
+            jumped["done"] = True
+            clock.current = clock.current + timedelta(seconds=120)
+
+    runner_cfg = _make_runner_config(
+        tmp_path,
+        cfg_path,
+        mode="both",
+        align_to_bar_close=True,
+        mode_stagger_seconds=15.0,
+        max_cycles=3,
+    )
+    runner = _make_runner(runner_cfg, cfg, backend, session, clock_fn=clock.now, sleep_fn=wake_sleep)
+    summary = runner.run_forever()
+    assert summary.cycles_executed == 3
+
+    events = _read_jsonl(runner_cfg.journal_path)
+    done_events = [e for e in events if e["event"] == "SWEEP_DONE"]
+    assert done_events[0]["mode"] == "scalp"
+    assert done_events[0]["ts_utc"].startswith("2026-12-15T10:00:04")
+    assert done_events[1]["mode"] == "swing"
+    assert done_events[1]["ts_utc"].startswith("2026-12-15T10:00:18")
+    assert any(e["event"] == "WAKE_RECOVERY" for e in events)
+    assert done_events[2]["mode"] == "scalp"
+    assert done_events[2]["ts_utc"].startswith("2026-12-15T10:05:04")
+
+
+def test_stale_signal_abort_and_honest_order_exec_telemetry(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """STALE_SIGNAL_ABORT blocks Market Scalp >60s & Swing >120s; allows 45s/90s & logs honest telemetry."""
+    cfg = _make_test_strategy_config(scalp_enabled=True, swing_enabled=True, scalp_window=24, swing_window=24)
+    cfg_path = _write_yaml(tmp_path / "config.yaml", cfg)
+    bars, _, signal_close = _build_scalp_rejection_signal_series(BASE_TUE)
+    sig_last = next(b for b in bars if b.close_time_utc == signal_close)
+    plan_scalp = OrderPlan(
+        pair="EUR_USD",
+        mode="scalp",
+        setup="rejection",
+        side="long",
+        edge="val",
+        order_type="market",
+        bar_close_utc=signal_close,
+        entry=sig_last.bid_c,
+        stop=sig_last.bid_c - 0.00100,
+        t1=sig_last.bid_c + 0.00150,
+        t2=sig_last.bid_c + 0.00300,
+        r_distance=0.00100,
+        score=ScoreResult(total=80.0, factors=(), weighted_points=(), raw_metrics=()),
+    )
+    plan_swing = OrderPlan(
+        pair="EUR_USD",
+        mode="swing",
+        setup="rejection",
+        side="long",
+        edge="val",
+        order_type="market",
+        bar_close_utc=signal_close,
+        entry=sig_last.bid_c,
+        stop=sig_last.bid_c - 0.00150,
+        t1=sig_last.bid_c + 0.00225,
+        t2=sig_last.bid_c + 0.00450,
+        r_distance=0.00150,
+        score=ScoreResult(total=82.5, factors=(), weighted_points=(), raw_metrics=()),
+    )
+    plan_limit = OrderPlan(
+        pair="EUR_USD",
+        mode="scalp",
+        setup="acceptance",
+        side="long",
+        edge="vah",
+        order_type="limit",
+        bar_close_utc=signal_close,
+        entry=sig_last.bid_c - 0.00050,
+        stop=sig_last.bid_c - 0.00150,
+        t1=sig_last.bid_c + 0.00100,
+        t2=sig_last.bid_c + 0.00250,
+        r_distance=0.00100,
+        score=ScoreResult(total=85.0, factors=(), weighted_points=(), raw_metrics=()),
+        limit_ttl_bars=12,
+    )
+
+    spec = SymbolSpec(
+        pair="EUR_USD",
+        tick_size=0.00001,
+        tick_value=1.0,
+        pip_size=0.0001,
+        volume_min=0.01,
+        volume_step=0.01,
+        volume_max=100.0,
+    )
+    backend = FakeMt5Backend()
+    backend.ticks["EURUSD"] = FakeTick(
+        bid=sig_last.bid_c + 0.00002,
+        ask=sig_last.bid_c + 0.00006,
+        time=int(signal_close.timestamp()),
+    )
+    orig_send = backend.order_send
+
+    def _slip_send(req: dict[str, Any]) -> Any:
+        res = orig_send(req)
+        res.price = round(float(req["price"]) + 0.00003, 5)
+        return res
+
+    backend.order_send = _slip_send  # type: ignore[method-assign]
+    session = FakeOandaSession(bars, available_until=signal_close + timedelta(minutes=10))
+    clock = MutableFakeClock(signal_close)
+    runner_cfg = _make_runner_config(tmp_path / "stale", cfg_path, mode="both")
+    runner = _make_runner(runner_cfg, cfg, backend, session, clock_fn=clock.now, sleep_fn=clock.sleep)
+    runner.startup(now_utc=signal_close)
+    snap = runner._feed.build_snapshot("EUR_USD", "scalp", now_utc=signal_close, tick_size=spec.tick_size, pip_size=spec.pip_size)
+    capsys.readouterr()
+
+    # Scalp market at 61s -> ABORTED (0 sends)
+    res_s61 = runner._handle_order_plan_with_outcome(
+        "EUR_USD", "scalp", signal_close, plan_scalp, snap, spec,
+        oanda_now_utc=signal_close + timedelta(seconds=61),
+    )
+    assert res_s61[1] == 1 and res_s61[4] == "STALE_SIGNAL_ABORT"
+    assert "STALE_SIGNAL_ABORT" in capsys.readouterr().out
+
+    # Swing market at 121s -> ABORTED (0 sends)
+    res_w121 = runner._handle_order_plan_with_outcome(
+        "EUR_USD", "swing", signal_close, plan_swing, snap, spec,
+        oanda_now_utc=signal_close + timedelta(seconds=121),
+    )
+    assert res_w121[1] == 1 and res_w121[4] == "STALE_SIGNAL_ABORT"
+
+    # Negative clock skew < -5s -> ABORTED
+    res_neg = runner._handle_order_plan_with_outcome(
+        "EUR_USD", "scalp", signal_close, plan_scalp, snap, spec,
+        oanda_now_utc=signal_close - timedelta(seconds=6),
+    )
+    assert res_neg[1] == 1 and res_neg[4] == "STALE_SIGNAL_ABORT"
+    assert backend.send_requests == []
+
+    # Limit order at 90s -> NOT blocked by stale-signal guard
+    res_lim = runner._handle_order_plan_with_outcome(
+        "EUR_USD", "scalp", signal_close, plan_limit, snap, spec,
+        oanda_now_utc=signal_close + timedelta(seconds=90),
+    )
+    assert res_lim[0] == 1
+
+    # Scalp market at 45s -> ALLOWED with honest telemetry
+    backend.positions.clear()
+    backend.orders.clear()
+    assert runner.state is not None
+    runner.state.tracked_ideas.clear()
+    res_s45 = runner._handle_order_plan_with_outcome(
+        "EUR_USD", "scalp", signal_close, plan_scalp, snap, spec,
+        oanda_now_utc=signal_close + timedelta(seconds=45),
+    )
+    assert res_s45[0] == 1
+
+    # Swing market at 90s -> ALLOWED
+    res_w90 = runner._handle_order_plan_with_outcome(
+        "EUR_USD", "swing", signal_close, plan_swing, snap, spec,
+        oanda_now_utc=signal_close + timedelta(seconds=90),
+    )
+    assert res_w90[0] == 1
+
+    events = _read_jsonl(runner_cfg.journal_path)
+    rejects = [e for e in events if e["event"] == "RISK_REJECT" and e["details"].get("reason") == "STALE_SIGNAL_ABORT"]
+    assert len(rejects) == 3
+    assert rejects[0]["details"]["signal_age_sec"] == pytest.approx(61.0)
+    assert rejects[0]["details"]["max_signal_age_sec"] == pytest.approx(60.0)
+    assert rejects[0]["details"]["bar_close_utc"] == signal_close.isoformat()
+
+    oe_scalp = next(
+        e for e in events
+        if e["event"] == "ORDER_EXEC" and e["mode"] == "scalp" and e["details"].get("order_type") == "market"
+    )
+    det = oe_scalp["details"]
+    assert det["plan_entry"] == pytest.approx(sig_last.bid_c)
+    assert det["quoted_entry"] == pytest.approx(sig_last.bid_c + 0.00006)
+    assert det["fill_price"] == pytest.approx(sig_last.bid_c + 0.00009)
+    assert det["signal_age_sec"] == pytest.approx(45.0)
+    assert det["entry_drift_pips"] is not None
+
 
 
 

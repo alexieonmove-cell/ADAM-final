@@ -144,7 +144,8 @@ $RunnerArgs = @(
     "-m", "execution.runner",
     "--mode", "both",
     "--pairs", "major12",
-    "--pair-delay-seconds", "3",
+    "--align-to-bar-close",
+    "--pair-delay-seconds", "0.5",
     "--scalp-interval-seconds", "120",
     "--swing-interval-seconds", "300",
     "--mode-stagger-seconds", "15"

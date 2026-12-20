@@ -1762,3 +1762,154 @@ def test_modify_position_sltp_stops_level_side_and_monotonic_guard() -> None:
     assert len(backend.send_requests) == 2
 
 
+def test_entry_drift_guard_aborts_usdcad_allows_eurgbp_and_blocks_crossed_levels() -> None:
+    """Market orders enforce min(3.0p, 0.25*SL) drift guard vs plan.entry+basis and crossed SL/T1."""
+    cfg = _sample_config()
+    cfg["guards"]["max_basis_pips"] = 2.0
+    spec_cad = SymbolSpec(
+        pair="USD_CAD",
+        tick_size=0.00001,
+        tick_value=1.0,
+        pip_size=0.0001,
+        volume_min=0.01,
+        volume_step=0.01,
+        volume_max=100.0,
+    )
+    info = FakeSymbolInfo(digits=5, point=0.00001, trade_stops_level=5, filling_mode=SYMBOL_FILLING_IOC)
+
+    # 1. Friday USDCAD case: short plan.entry=1.44272, SL=1.44342 (7.0p SL -> allowed=1.75p)
+    #    MT5 quote bid=1.44299 (basis=0.0) -> drift=2.7p > 1.75p -> ABORTED / ENTRY_DRIFT_TOO_WIDE
+    cad_sized = _make_plan(
+        pair="USD_CAD",
+        order_type="market",
+        side="short",
+        entry=1.44272,
+        stop=1.44342,
+        t1=1.44191,
+        t2=1.44121,
+        r_distance=0.00070,
+    )
+    cad_quote = Mt5Quote(
+        pair="USD_CAD",
+        symbol="USDCAD",
+        bid=1.44299,
+        ask=1.44301,
+        mid=1.44300,
+        spread=0.00002,
+        time_utc=BASE_UTC,
+    )
+    res_abort = check_basis_and_prepare_prices(
+        cad_sized.plan, 1.44300, cad_quote, spec_cad, info, cfg, idea_id="USDCAD_sc_test"
+    )
+    assert isinstance(res_abort, ExecutionResult)
+    assert res_abort.status == "ABORTED"
+    assert res_abort.reason == "ENTRY_DRIFT_TOO_WIDE"
+    assert res_abort.plan_entry == pytest.approx(1.44272)
+    assert res_abort.quoted_entry == pytest.approx(1.44299)
+    assert res_abort.drift_pips == pytest.approx(2.7)
+    assert res_abort.allowed_drift_pips == pytest.approx(1.75)
+
+    # Verify execute_plan sends ZERO orders when aborted
+    backend = FakeMt5Backend()
+    backend.symbols["USDCAD"] = FakeSymbolInfo(name="USDCAD", digits=5, point=0.00001, trade_stops_level=5)
+    backend.ticks["USDCAD"] = FakeTick(bid=1.44299, ask=1.44301)
+    worker = Mt5Worker(
+        Mt5Config(login=50123456, password=DUMMY_PASSWORD, server="MetaQuotes-Demo"),
+        backend=backend,
+        retry_delay_sec=0.0,
+    )
+    worker.connect()
+    exec_abort = worker.execute_plan(cad_sized, 1.44300, cfg, idea_id="USDCAD_sc_test")
+    assert exec_abort.status == "ABORTED"
+    assert exec_abort.reason == "ENTRY_DRIFT_TOO_WIDE"
+    assert backend.send_requests == []
+
+    # 2. Friday EURGBP case: short plan.entry=0.83763, SL=0.83909 (14.6p SL -> allowed=min(3.0,3.65)=3.0p)
+    #    MT5 quote bid=0.83761 (basis=0.0) -> drift=0.2p <= 3.0p -> ALLOWED
+    spec_eg = SymbolSpec(
+        pair="EUR_GBP",
+        tick_size=0.00001,
+        tick_value=1.0,
+        pip_size=0.0001,
+        volume_min=0.01,
+        volume_step=0.01,
+        volume_max=100.0,
+    )
+    eg_sized = _make_plan(
+        pair="EUR_GBP",
+        order_type="market",
+        side="short",
+        entry=0.83763,
+        stop=0.83909,
+        t1=0.83539,
+        t2=0.83351,
+        r_distance=0.00146,
+    )
+    eg_quote = Mt5Quote(
+        pair="EUR_GBP",
+        symbol="EURGBP",
+        bid=0.83761,
+        ask=0.83765,
+        mid=0.83763,
+        spread=0.00004,
+        time_utc=BASE_UTC,
+    )
+    prep_ok = check_basis_and_prepare_prices(
+        eg_sized.plan, 0.83763, eg_quote, spec_eg, info, cfg, idea_id="EURGBP_sw_test"
+    )
+    assert isinstance(prep_ok, PreparedPrices)
+    assert prep_ok.plan_entry == pytest.approx(0.83763)
+    assert prep_ok.entry == pytest.approx(0.83761)
+    assert prep_ok.entry_drift_pips == pytest.approx(0.2)
+
+    # 3. Crossed SL or T1 rejects cleanly
+    crossed_sl_quote = Mt5Quote(
+        pair="EUR_GBP",
+        symbol="EURGBP",
+        bid=0.83920,
+        ask=0.83924,
+        mid=0.83922,
+        spread=0.00004,
+        time_utc=BASE_UTC,
+    )
+    rej_sl = check_basis_and_prepare_prices(
+        eg_sized.plan, 0.83922, crossed_sl_quote, spec_eg, info, cfg, idea_id="EURGBP_crossed_sl"
+    )
+    assert isinstance(rej_sl, ExecutionResult)
+    assert rej_sl.status == "REJECTED"
+
+    crossed_t1_quote = Mt5Quote(
+        pair="EUR_GBP",
+        symbol="EURGBP",
+        bid=0.83530,
+        ask=0.83534,
+        mid=0.83532,
+        spread=0.00004,
+        time_utc=BASE_UTC,
+    )
+    rej_t1 = check_basis_and_prepare_prices(
+        eg_sized.plan, 0.83532, crossed_t1_quote, spec_eg, info, cfg, idea_id="EURGBP_crossed_t1"
+    )
+    assert isinstance(rej_t1, ExecutionResult)
+    assert rej_t1.status == "REJECTED"
+
+    # 4. Execute returns distinct actual fill_price when broker fill differs from quoted_entry
+    backend.symbols["EURGBP"] = FakeSymbolInfo(name="EURGBP", digits=5, point=0.00001, trade_stops_level=5)
+    backend.ticks["EURGBP"] = FakeTick(bid=0.83761, ask=0.83765)
+    orig_send = backend.order_send
+
+    def _slipping_send(req: dict[str, Any]) -> Any:
+        res = orig_send(req)
+        res.price = 0.83759  # 0.2p broker slippage vs quoted 0.83761
+        return res
+
+    backend.order_send = _slipping_send  # type: ignore[method-assign]
+    exec_ok = worker.execute_plan(eg_sized, 0.83763, cfg, idea_id="EURGBP_sw_test")
+    assert exec_ok.status == "FILLED"
+    assert exec_ok.plan_entry == pytest.approx(0.83763)
+    assert exec_ok.quoted_entry == pytest.approx(0.83761)
+    assert exec_ok.fill_price == pytest.approx(0.83759)
+    assert exec_ok.drift_pips == pytest.approx(0.2)
+
+
+

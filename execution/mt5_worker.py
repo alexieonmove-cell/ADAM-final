@@ -118,6 +118,8 @@ _CLOSED_DEAL_ENTRIES: frozenset[int] = frozenset(
     {DEAL_ENTRY_OUT, DEAL_ENTRY_INOUT, DEAL_ENTRY_OUT_BY}
 )
 _TRADE_DEAL_TYPES: frozenset[int] = frozenset({DEAL_TYPE_BUY, DEAL_TYPE_SELL})
+DEFAULT_MAX_ENTRY_DRIFT_PIPS: float = 3.0
+DEFAULT_MAX_ENTRY_DRIFT_SL_FRAC: float = 0.25
 _BUY_ORDER_TYPES: frozenset[int] = frozenset({ORDER_TYPE_BUY, ORDER_TYPE_BUY_LIMIT, 4, 6})
 
 
@@ -403,6 +405,9 @@ class PreparedPrices:
     digits: int
     point: float
     filling_mode: int
+    plan_entry: float | None = None
+    entry_drift_pips: float | None = None
+    allowed_drift_pips: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -413,6 +418,7 @@ class ExecutionResult:
         "FILLED",
         "PLACED",
         "REJECTED",
+        "ABORTED",
         "DUPLICATE_IGNORED",
         "PARTIAL_FILL",
         "FAILED",
@@ -433,6 +439,11 @@ class ExecutionResult:
     stop_price: float | None = None
     t1_price: float | None = None
     t2_price: float | None = None
+    plan_entry: float | None = None
+    quoted_entry: float | None = None
+    fill_price: float | None = None
+    drift_pips: float | None = None
+    allowed_drift_pips: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -472,6 +483,7 @@ class _LegSendOutcome:
     retcode: int
     comment: str
     abort_result: ExecutionResult | None = None
+    fill_price: float | None = None
 
 
 def _parse_optional_positive_int_env(raw: str, name: str) -> int | None:
@@ -707,13 +719,21 @@ def check_basis_and_prepare_prices(
     config: Mapping[str, Any],
     *,
     idea_id: str | None = None,
+    max_entry_drift_pips: float = DEFAULT_MAX_ENTRY_DRIFT_PIPS,
+    max_entry_drift_sl_frac: float = DEFAULT_MAX_ENTRY_DRIFT_SL_FRAC,
 ) -> PreparedPrices | ExecutionResult:
-    """Validate basis, MT5 spread, broker stops level, and normalize order prices."""
+    """Validate basis, MT5 spread, entry drift, broker stops level, and normalize order prices."""
     if plan.pair != symbol_spec.pair or plan.pair != mt5_quote.pair:
         raise ValueError(
             f"Pair mismatch: plan={plan.pair!r}, spec={symbol_spec.pair!r}, quote={mt5_quote.pair!r}"
         )
     clean_oanda_mid = _require_positive_finite(oanda_mid, "oanda_mid")
+    clean_max_drift = _require_non_negative_finite(
+        max_entry_drift_pips, "max_entry_drift_pips"
+    )
+    clean_max_drift_frac = _require_non_negative_finite(
+        max_entry_drift_sl_frac, "max_entry_drift_sl_frac"
+    )
     if not isinstance(config, Mapping) or not isinstance(config.get("guards"), Mapping):
         raise ValueError("config['guards'] mapping is required")
     guards = config["guards"]
@@ -775,6 +795,57 @@ def check_basis_and_prepare_prices(
     t2 = round(plan.t2 + basis, digits)
     min_dist = stops_level * point
 
+    entry_drift_pips: float | None = 0.0
+    allowed_drift_pips: float | None = None
+    if plan.order_type == "market":
+        expected_mt5_entry = plan.entry + basis
+        orig_sl_pips = abs(plan.entry - plan.stop) / symbol_spec.pip_size
+        entry_drift_pips = abs(entry - expected_mt5_entry) / symbol_spec.pip_size
+        allowed_drift_pips = min(clean_max_drift, clean_max_drift_frac * orig_sl_pips)
+
+        crossed = (
+            (entry <= stop + EPS or entry >= t1 - EPS)
+            if plan.side == "long"
+            else (entry >= stop - EPS or entry <= t1 + EPS)
+        )
+        if crossed:
+            return ExecutionResult(
+                status="REJECTED",
+                pair=plan.pair,
+                mode=plan.mode,
+                idea_id=eff_idea_id,
+                reason="ENTRY_CROSSED_SL_OR_TP",
+                basis=basis,
+                mt5_spread=mt5_quote.spread,
+                entry_price=entry,
+                stop_price=stop,
+                t1_price=t1,
+                t2_price=t2,
+                plan_entry=plan.entry,
+                quoted_entry=entry,
+                drift_pips=entry_drift_pips,
+                allowed_drift_pips=allowed_drift_pips,
+            )
+
+        if entry_drift_pips > allowed_drift_pips + EPS:
+            return ExecutionResult(
+                status="ABORTED",
+                pair=plan.pair,
+                mode=plan.mode,
+                idea_id=eff_idea_id,
+                reason="ENTRY_DRIFT_TOO_WIDE",
+                basis=basis,
+                mt5_spread=mt5_quote.spread,
+                entry_price=entry,
+                stop_price=stop,
+                t1_price=t1,
+                t2_price=t2,
+                plan_entry=plan.entry,
+                quoted_entry=entry,
+                drift_pips=entry_drift_pips,
+                allowed_drift_pips=allowed_drift_pips,
+            )
+
     if _stops_level_violation(plan, mt5_quote, entry, stop, t1, t2, min_dist):
         return ExecutionResult(
             status="REJECTED",
@@ -788,6 +859,10 @@ def check_basis_and_prepare_prices(
             stop_price=stop,
             t1_price=t1,
             t2_price=t2,
+            plan_entry=plan.entry,
+            quoted_entry=entry,
+            drift_pips=entry_drift_pips,
+            allowed_drift_pips=allowed_drift_pips,
         )
 
     return PreparedPrices(
@@ -800,6 +875,9 @@ def check_basis_and_prepare_prices(
         digits=digits,
         point=point,
         filling_mode=resolve_filling_mode(filling_mask),
+        plan_entry=plan.entry,
+        entry_drift_pips=entry_drift_pips,
+        allowed_drift_pips=allowed_drift_pips,
     )
 
 
@@ -1426,8 +1504,10 @@ class Mt5Worker:
         config: Mapping[str, Any],
         *,
         idea_id: str | None = None,
+        max_entry_drift_pips: float = DEFAULT_MAX_ENTRY_DRIFT_PIPS,
+        max_entry_drift_sl_frac: float = DEFAULT_MAX_ENTRY_DRIFT_SL_FRAC,
     ) -> PreparedPrices | ExecutionResult:
-        """Delegate to ``check_basis_and_prepare_prices`` for basis/stops validation."""
+        """Delegate to ``check_basis_and_prepare_prices`` for basis/drift/stops validation."""
         return check_basis_and_prepare_prices(
             plan,
             oanda_mid,
@@ -1436,6 +1516,8 @@ class Mt5Worker:
             symbol_info,
             config,
             idea_id=idea_id,
+            max_entry_drift_pips=max_entry_drift_pips,
+            max_entry_drift_sl_frac=max_entry_drift_sl_frac,
         )
 
     def _find_existing_legs(
@@ -1480,6 +1562,8 @@ class Mt5Worker:
         symbol_spec: SymbolSpec,
         symbol_info: Any,
         initial_prepared: PreparedPrices,
+        max_entry_drift_pips: float = DEFAULT_MAX_ENTRY_DRIFT_PIPS,
+        max_entry_drift_sl_frac: float = DEFAULT_MAX_ENTRY_DRIFT_SL_FRAC,
     ) -> tuple[_LegSendOutcome, PreparedPrices]:
         backend = self._get_backend()
         magic = self.magic_for_mode(plan.mode)
@@ -1513,6 +1597,8 @@ class Mt5Worker:
                     refreshed_info,
                     config,
                     idea_id=idea_id,
+                    max_entry_drift_pips=max_entry_drift_pips,
+                    max_entry_drift_sl_frac=max_entry_drift_sl_frac,
                 )
                 if isinstance(re_prepared, ExecutionResult):
                     return (
@@ -1568,12 +1654,23 @@ class Mt5Worker:
                     send_res, "deal", 0
                 )
                 ticket = int(raw_ticket) if raw_ticket else None
+                raw_price = getattr(send_res, "price", 0.0)
+                if (
+                    not isinstance(raw_price, bool)
+                    and isinstance(raw_price, (int, float))
+                    and math.isfinite(float(raw_price))
+                    and float(raw_price) > 0.0
+                ):
+                    fill_price = float(raw_price)
+                else:
+                    fill_price = float(prepared.entry)
                 return (
                     _LegSendOutcome(
                         ok=True,
                         ticket=ticket,
                         retcode=last_retcode,
                         comment=last_comment,
+                        fill_price=fill_price,
                     ),
                     prepared,
                 )
@@ -1626,6 +1723,8 @@ class Mt5Worker:
         config: Mapping[str, Any],
         *,
         idea_id: str | None = None,
+        max_entry_drift_pips: float = DEFAULT_MAX_ENTRY_DRIFT_PIPS,
+        max_entry_drift_sl_frac: float = DEFAULT_MAX_ENTRY_DRIFT_SL_FRAC,
     ) -> ExecutionResult:
         """Execute a risk-approved 50/50 two-leg ``SizedOrderPlan`` on MT5."""
         plan = sized_plan.plan
@@ -1661,6 +1760,8 @@ class Mt5Worker:
             symbol_info,
             config,
             idea_id=eff_idea_id,
+            max_entry_drift_pips=max_entry_drift_pips,
+            max_entry_drift_sl_frac=max_entry_drift_sl_frac,
         )
         if isinstance(prepared_or_rej, ExecutionResult):
             return prepared_or_rej
@@ -1680,6 +1781,7 @@ class Mt5Worker:
         t1_ticket: int | None = existing.get("T1")
         t1_retcode: int | None = None
         t1_comment_out: str | None = comment_t1 if t1_ticket is not None else None
+        t1_fill_price: float | None = None
         t1_placed_now = False
 
         if t1_ticket is None:
@@ -1695,6 +1797,8 @@ class Mt5Worker:
                 symbol_spec=symbol_spec,
                 symbol_info=symbol_info,
                 initial_prepared=prepared,
+                max_entry_drift_pips=max_entry_drift_pips,
+                max_entry_drift_sl_frac=max_entry_drift_sl_frac,
             )
             if not leg1_outcome.ok:
                 if leg1_outcome.abort_result is not None:
@@ -1713,15 +1817,21 @@ class Mt5Worker:
                     stop_price=prepared.stop,
                     t1_price=prepared.t1,
                     t2_price=prepared.t2,
+                    plan_entry=plan.entry,
+                    quoted_entry=prepared.entry,
+                    drift_pips=prepared.entry_drift_pips,
+                    allowed_drift_pips=prepared.allowed_drift_pips,
                 )
             t1_ticket = leg1_outcome.ticket
             t1_retcode = leg1_outcome.retcode
             t1_comment_out = comment_t1
+            t1_fill_price = leg1_outcome.fill_price
             t1_placed_now = True
 
         t2_ticket: int | None = existing.get("T2")
         t2_retcode: int | None = None
         t2_comment_out: str | None = comment_t2 if t2_ticket is not None else None
+        t2_fill_price: float | None = None
 
         if t2_ticket is None:
             leg2_outcome, prepared = self._send_with_check_and_retry(
@@ -1736,6 +1846,8 @@ class Mt5Worker:
                 symbol_spec=symbol_spec,
                 symbol_info=symbol_info,
                 initial_prepared=prepared,
+                max_entry_drift_pips=max_entry_drift_pips,
+                max_entry_drift_sl_frac=max_entry_drift_sl_frac,
             )
             if not leg2_outcome.ok:
                 if plan.order_type == "limit" and t1_placed_now and t1_ticket is not None:
@@ -1766,6 +1878,10 @@ class Mt5Worker:
                             stop_price=prepared.stop,
                             t1_price=prepared.t1,
                             t2_price=prepared.t2,
+                            plan_entry=plan.entry,
+                            quoted_entry=prepared.entry,
+                            drift_pips=prepared.entry_drift_pips,
+                            allowed_drift_pips=prepared.allowed_drift_pips,
                         )
                 LOGGER.critical(
                     "PARTIAL_LEG_FILL idea_id=%s pair=%s mode=%s leg1_ticket=%s "
@@ -1795,11 +1911,22 @@ class Mt5Worker:
                     stop_price=prepared.stop,
                     t1_price=prepared.t1,
                     t2_price=prepared.t2,
+                    plan_entry=plan.entry,
+                    quoted_entry=prepared.entry,
+                    fill_price=t1_fill_price if t1_fill_price is not None else prepared.entry,
+                    drift_pips=prepared.entry_drift_pips,
+                    allowed_drift_pips=prepared.allowed_drift_pips,
                 )
             t2_ticket = leg2_outcome.ticket
             t2_retcode = leg2_outcome.retcode
             t2_comment_out = comment_t2
+            t2_fill_price = leg2_outcome.fill_price
 
+        actual_fill = (
+            t1_fill_price
+            if t1_fill_price is not None
+            else (t2_fill_price if t2_fill_price is not None else prepared.entry)
+        )
         final_status: Literal["FILLED", "PLACED"] = (
             "FILLED" if plan.order_type == "market" else "PLACED"
         )
@@ -1820,6 +1947,11 @@ class Mt5Worker:
             stop_price=prepared.stop,
             t1_price=prepared.t1,
             t2_price=prepared.t2,
+            plan_entry=plan.entry,
+            quoted_entry=prepared.entry,
+            fill_price=actual_fill,
+            drift_pips=prepared.entry_drift_pips,
+            allowed_drift_pips=prepared.allowed_drift_pips,
         )
 
     def _close_position_with_retry(
@@ -2177,6 +2309,8 @@ __all__ = [
     "TRADE_RETCODE_NO_MONEY",
     "TRADE_RETCODE_PLACED",
     "TRADE_RETCODE_PRICE_CHANGED",
+    "DEFAULT_MAX_ENTRY_DRIFT_PIPS",
+    "DEFAULT_MAX_ENTRY_DRIFT_SL_FRAC",
     "TRADE_RETCODE_PRICE_OFF",
     "TRADE_RETCODE_REJECT",
     "TRADE_RETCODE_REQUOTE",

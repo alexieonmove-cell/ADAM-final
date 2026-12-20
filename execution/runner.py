@@ -101,10 +101,16 @@ DEFAULT_LOCK_PATH = Path("state/runner.lock")
 DEFAULT_LOCAL_DATA_DIR = Path("data/oanda")
 DEFAULT_SETTLE_SECONDS: float = 2.0
 DEFAULT_POLL_INTERVAL_SECONDS: float = 1.0
-DEFAULT_PAIR_DELAY_SECONDS: float = 3.0
+DEFAULT_PAIR_DELAY_SECONDS: float = 0.5
 DEFAULT_SCALP_INTERVAL_SECONDS: float = 120.0
 DEFAULT_SWING_INTERVAL_SECONDS: float = 300.0
 DEFAULT_MODE_STAGGER_SECONDS: float = 15.0
+DEFAULT_ALIGN_TO_BAR_CLOSE: bool = True
+DEFAULT_SCALP_ALIGN_OFFSET_SECONDS: float = 4.0
+DEFAULT_SWING_ALIGN_OFFSET_SECONDS: float = 18.0
+DEFAULT_MAX_SCALP_SIGNAL_AGE_SECONDS: float = 60.0
+DEFAULT_MAX_SWING_SIGNAL_AGE_SECONDS: float = 120.0
+DEFAULT_MIN_SIGNAL_AGE_SECONDS: float = -5.0
 WAKE_JUMP_THRESHOLD_SECONDS: float = 30.0
 
 RunnerMode = Literal["swing", "scalp", "both"]
@@ -311,6 +317,9 @@ class RunnerConfig:
     scalp_interval_seconds: float = DEFAULT_SCALP_INTERVAL_SECONDS
     swing_interval_seconds: float = DEFAULT_SWING_INTERVAL_SECONDS
     mode_stagger_seconds: float = DEFAULT_MODE_STAGGER_SECONDS
+    align_to_bar_close: bool = DEFAULT_ALIGN_TO_BAR_CLOSE
+    max_scalp_signal_age_seconds: float = DEFAULT_MAX_SCALP_SIGNAL_AGE_SECONDS
+    max_swing_signal_age_seconds: float = DEFAULT_MAX_SWING_SIGNAL_AGE_SECONDS
     dry_run: bool = False
     once: bool = False
     max_cycles: int | None = None
@@ -350,6 +359,8 @@ class RunnerConfig:
             ("scalp_interval_seconds", self.scalp_interval_seconds),
             ("swing_interval_seconds", self.swing_interval_seconds),
             ("mode_stagger_seconds", self.mode_stagger_seconds),
+            ("max_scalp_signal_age_seconds", self.max_scalp_signal_age_seconds),
+            ("max_swing_signal_age_seconds", self.max_swing_signal_age_seconds),
         ):
             object.__setattr__(
                 self, field_name, _require_non_negative_finite(raw_val, field_name)
@@ -357,6 +368,7 @@ class RunnerConfig:
         if self.max_cycles is not None:
             _require_positive_int(self.max_cycles, "max_cycles")
         for flag_name, flag_val in (
+            ("align_to_bar_close", self.align_to_bar_close),
             ("dry_run", self.dry_run),
             ("once", self.once),
             ("allow_real", self.allow_real),
@@ -653,6 +665,34 @@ def _is_bar_close_aligned(bar_close_utc: datetime, tf_minutes: int) -> bool:
     return total_minutes % tf_minutes == 0
 
 
+def next_aligned_sweep_utc(
+    now_utc: datetime,
+    mode: Mode,
+    tf_minutes: int,
+    *,
+    offset_seconds: float | None = None,
+) -> datetime:
+    """Return the next UTC bar-close timestamp + settle offset strictly after ``now_utc``."""
+    clean_now = _require_utc(now_utc, "now_utc")
+    _require_positive_int(tf_minutes, "tf_minutes")
+    eff_offset = (
+        (
+            DEFAULT_SCALP_ALIGN_OFFSET_SECONDS
+            if mode == "scalp"
+            else DEFAULT_SWING_ALIGN_OFFSET_SECONDS
+        )
+        if offset_seconds is None
+        else _require_non_negative_finite(offset_seconds, "offset_seconds")
+    )
+    step_sec = tf_minutes * 60
+    now_ts = clean_now.timestamp()
+    base_close = math.floor(now_ts / step_sec) * step_sec
+    candidate = base_close + eff_offset
+    if candidate <= now_ts:
+        candidate = base_close + step_sec + eff_offset
+    return datetime.fromtimestamp(candidate, tz=UTC)
+
+
 def _latest_decision_close_utc(now_utc: datetime, tf_minutes: int) -> datetime:
     day_start = datetime(now_utc.year, now_utc.month, now_utc.day, tzinfo=UTC)
     tf_delta = timedelta(minutes=tf_minutes)
@@ -787,7 +827,9 @@ def _tracked_idea_from_execution(
         side=plan.side,
         edge=plan.edge,
         order_type=plan.order_type,
-        entry=exec_res.entry_price if exec_res.entry_price is not None else plan.entry,
+        entry=exec_res.fill_price
+        if (exec_res.fill_price is not None and exec_res.fill_price > 0.0)
+        else (exec_res.entry_price if exec_res.entry_price is not None else plan.entry),
         stop=exec_res.stop_price if exec_res.stop_price is not None else plan.stop,
         t1=exec_res.t1_price if exec_res.t1_price is not None else plan.t1,
         t2=exec_res.t2_price if exec_res.t2_price is not None else plan.t2,
@@ -1474,6 +1516,40 @@ class LiveRunner:
     ) -> tuple[int, int, int, str, str]:
         assert self._state is not None
         quote_now = bar_close_utc if oanda_now_utc is None else oanda_now_utc
+        eff_idea_id = build_idea_id(plan)
+        signal_age_sec = (quote_now - bar_close_utc).total_seconds()
+        max_signal_age_sec = (
+            self._runner_config.max_scalp_signal_age_seconds
+            if mode == "scalp"
+            else self._runner_config.max_swing_signal_age_seconds
+        )
+        if plan.order_type == "market" and (
+            signal_age_sec > max_signal_age_sec
+            or signal_age_sec < DEFAULT_MIN_SIGNAL_AGE_SECONDS
+        ):
+            self._event_logger.log(
+                "RISK_REJECT",
+                pair=pair,
+                mode=mode,
+                idea_id=eff_idea_id,
+                ts_utc=bar_close_utc,
+                details={
+                    "reason": "STALE_SIGNAL_ABORT",
+                    "signal_age_sec": round(signal_age_sec, 3),
+                    "max_signal_age_sec": max_signal_age_sec,
+                    "bar_close_utc": bar_close_utc.isoformat(),
+                    "order_type": plan.order_type,
+                    "score_total": plan.score.total,
+                },
+            )
+            self._emit_console(
+                f"STALE_SIGNAL_ABORT {pair} [{mode}] idea={eff_idea_id} "
+                f"bar={bar_close_utc.strftime('%H:%M:%SZ')} age={signal_age_sec:.1f}s "
+                f"limit={max_signal_age_sec:.1f}s",
+                ts_utc=quote_now,
+            )
+            return (0, 1, 0, "RISK_REJECT(STALE_SIGNAL_ABORT)", "STALE_SIGNAL_ABORT")
+
         account = self._fetch_and_roll_account(self._state, quote_now)
         open_trades = to_core_open_trades(self._state)
         pending_orders = to_core_pending_orders(self._state)
@@ -1488,7 +1564,6 @@ class LiveRunner:
             self._effective_config,
             live_spread=mt5_quote.spread,
         )
-        eff_idea_id = build_idea_id(plan)
 
         if isinstance(risk_res, Reject):
             self._event_logger.log(
@@ -1508,6 +1583,13 @@ class LiveRunner:
 
         oanda_mid = self._compute_oanda_mid(pair, quote_now, snapshot)
         if self._runner_config.dry_run:
+            dry_basis = mt5_quote.mid - oanda_mid
+            dry_quoted = mt5_quote.ask if plan.side == "long" else mt5_quote.bid
+            dry_drift = (
+                abs(dry_quoted - (plan.entry + dry_basis)) / spec.pip_size
+                if plan.order_type == "market"
+                else 0.0
+            )
             self._event_logger.log(
                 "ORDER_EXEC",
                 pair=pair,
@@ -1522,6 +1604,11 @@ class LiveRunner:
                     "edge": plan.edge,
                     "order_type": plan.order_type,
                     "entry": plan.entry,
+                    "plan_entry": plan.entry,
+                    "quoted_entry": dry_quoted,
+                    "fill_price": None,
+                    "signal_age_sec": round(signal_age_sec, 3),
+                    "entry_drift_pips": round(dry_drift, 3),
                     "stop": plan.stop,
                     "t1": plan.t1,
                     "t2": plan.t2,
@@ -1530,7 +1617,7 @@ class LiveRunner:
                     "risk_pct": risk_res.total_risk_pct,
                     "oanda_mid": oanda_mid,
                     "mt5_mid": mt5_quote.mid,
-                    "basis": mt5_quote.mid - oanda_mid,
+                    "basis": dry_basis,
                     "mt5_spread": mt5_quote.spread,
                     "score_total": plan.score.total,
                 },
@@ -1550,6 +1637,24 @@ class LiveRunner:
             )
             orders_executed = 1
 
+        logged_plan_entry = (
+            exec_res.plan_entry if exec_res.plan_entry is not None else plan.entry
+        )
+        logged_quoted_entry = (
+            exec_res.quoted_entry
+            if exec_res.quoted_entry is not None
+            else exec_res.entry_price
+        )
+        logged_fill_price = (
+            exec_res.fill_price
+            if (exec_res.fill_price is not None and exec_res.fill_price > 0.0)
+            else logged_quoted_entry
+        )
+        logged_entry = (
+            logged_fill_price
+            if logged_fill_price is not None
+            else (exec_res.entry_price if exec_res.entry_price is not None else plan.entry)
+        )
         self._event_logger.log(
             "ORDER_EXEC",
             pair=pair,
@@ -1564,7 +1669,21 @@ class LiveRunner:
                 "side": plan.side,
                 "edge": plan.edge,
                 "order_type": plan.order_type,
-                "entry": exec_res.entry_price if exec_res.entry_price is not None else plan.entry,
+                "entry": logged_entry,
+                "plan_entry": logged_plan_entry,
+                "quoted_entry": logged_quoted_entry,
+                "fill_price": logged_fill_price,
+                "signal_age_sec": round(signal_age_sec, 3),
+                "entry_drift_pips": (
+                    round(exec_res.drift_pips, 3)
+                    if exec_res.drift_pips is not None
+                    else None
+                ),
+                "allowed_drift_pips": (
+                    round(exec_res.allowed_drift_pips, 3)
+                    if exec_res.allowed_drift_pips is not None
+                    else None
+                ),
                 "stop": exec_res.stop_price if exec_res.stop_price is not None else plan.stop,
                 "t1": exec_res.t1_price if exec_res.t1_price is not None else plan.t1,
                 "t2": exec_res.t2_price if exec_res.t2_price is not None else plan.t2,
@@ -1583,7 +1702,7 @@ class LiveRunner:
         )
         exec_tag = (
             f"ORDER_EXEC({exec_res.status}:{exec_res.reason})"
-            if exec_res.status == "REJECTED" and exec_res.reason
+            if exec_res.status in ("REJECTED", "ABORTED") and exec_res.reason
             else f"ORDER_EXEC({exec_res.status})"
         )
         exec_reason = str(exec_res.reason or exec_res.status)
@@ -2184,14 +2303,25 @@ class LiveRunner:
         next_in_seconds: dict[str, int] = {}
         for active_m in self._active_modes:
             if active_m == mode:
-                rem_sec = float(self._interval_for_mode(active_m))
+                if self._runner_config.align_to_bar_close:
+                    next_m_due = self._next_due_for_mode(active_m, sweep_done_ts)
+                    rem_sec = max(0.0, (next_m_due - sweep_done_ts).total_seconds())
+                else:
+                    rem_sec = float(self._interval_for_mode(active_m))
             else:
                 other_due = self._next_due.get(active_m)
-                eff_due = (
-                    min_next_start
-                    if other_due is None
-                    else (other_due if other_due >= min_next_start else min_next_start)
-                )
+                if self._runner_config.align_to_bar_close:
+                    eff_due = (
+                        self._next_due_for_mode(active_m, sweep_done_ts)
+                        if other_due is None
+                        else other_due
+                    )
+                else:
+                    eff_due = (
+                        min_next_start
+                        if other_due is None
+                        else (other_due if other_due >= min_next_start else min_next_start)
+                    )
                 rem_sec = max(0.0, (eff_due - sweep_done_ts).total_seconds())
             next_in_seconds[active_m] = max(0, int(round(rem_sec)))
 
@@ -2328,6 +2458,12 @@ class LiveRunner:
             else self._runner_config.swing_interval_seconds
         )
 
+    def _next_due_for_mode(self, mode: Mode, now_utc: datetime) -> datetime:
+        if self._runner_config.align_to_bar_close:
+            tf_min = int(self._effective_config[mode]["decision_tf_min"])
+            return next_aligned_sweep_utc(now_utc, mode, tf_min)
+        return now_utc + timedelta(seconds=self._interval_for_mode(mode))
+
     def run_forever(self) -> RunSummary:
         """Acquire instance lock, run startup, and execute paced sweeps until stop/interrupt."""
         try:
@@ -2382,7 +2518,12 @@ class LiveRunner:
             else:
                 init_now = _require_utc(self._clock_fn(), "clock_fn()")
                 next_due: dict[Mode, datetime] = {
-                    m: init_now for m in self._active_modes
+                    m: (
+                        self._next_due_for_mode(m, init_now)
+                        if self._runner_config.align_to_bar_close
+                        else init_now
+                    )
+                    for m in self._active_modes
                 }
                 self._next_due = next_due
                 last_sweep_end_utc: datetime | None = None
@@ -2405,8 +2546,11 @@ class LiveRunner:
 
                     min_next_start = (
                         last_sweep_end_utc + stagger_delta
-                        if last_sweep_end_utc is not None
-                        and self._runner_config.mode_stagger_seconds > 0.0
+                        if (
+                            not self._runner_config.align_to_bar_close
+                            and last_sweep_end_utc is not None
+                            and self._runner_config.mode_stagger_seconds > 0.0
+                        )
                         else now
                     )
                     effective_due: dict[Mode, datetime] = {
@@ -2426,7 +2570,14 @@ class LiveRunner:
                     if self._wake_recovered:
                         self._wake_recovered = False
                         wake_now = _require_utc(self._clock_fn(), "clock_fn()")
-                        next_due = {m: wake_now for m in self._active_modes}
+                        next_due = {
+                            m: (
+                                self._next_due_for_mode(m, wake_now)
+                                if self._runner_config.align_to_bar_close
+                                else wake_now
+                            )
+                            for m in self._active_modes
+                        }
                         self._next_due = next_due
                         last_sweep_end_utc = None
                         continue
@@ -2438,8 +2589,8 @@ class LiveRunner:
                         cycles_executed += 1
                         sweep_end = _require_utc(self._clock_fn(), "clock_fn()")
                         last_sweep_end_utc = sweep_end
-                        next_due[chosen_mode] = sweep_end + timedelta(
-                            seconds=self._interval_for_mode(chosen_mode)
+                        next_due[chosen_mode] = self._next_due_for_mode(
+                            chosen_mode, sweep_end
                         )
                         self._next_due = next_due
                         if step_res.kill_switch_triggered:
@@ -2451,8 +2602,8 @@ class LiveRunner:
                         cycles_executed += 1
                         err_ts = _require_utc(self._clock_fn(), "clock_fn()")
                         last_sweep_end_utc = err_ts
-                        next_due[chosen_mode] = err_ts + timedelta(
-                            seconds=self._interval_for_mode(chosen_mode)
+                        next_due[chosen_mode] = self._next_due_for_mode(
+                            chosen_mode, err_ts
                         )
                         self._next_due = next_due
                         self._log_error("step", exc, ts_utc=err_ts, mode=chosen_mode)
@@ -2547,25 +2698,50 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--pair-delay-seconds",
         type=float,
         default=DEFAULT_PAIR_DELAY_SECONDS,
-        help="Seconds to rest between sequential pairs during bootstrap and sweeps (default: 3.0).",
+        help="Seconds to rest between sequential pairs during bootstrap and sweeps (default: 0.5).",
     )
     parser.add_argument(
         "--scalp-interval-seconds",
         type=float,
         default=DEFAULT_SCALP_INTERVAL_SECONDS,
-        help="Seconds between Scalp (M5/M15) sweeps (default: 120.0).",
+        help="Seconds between Scalp (M5/M15) sweeps when --no-align-to-bar-close is set (default: 120.0).",
     )
     parser.add_argument(
         "--swing-interval-seconds",
         type=float,
         default=DEFAULT_SWING_INTERVAL_SECONDS,
-        help="Seconds between Swing (M15/H4) sweeps (default: 300.0).",
+        help="Seconds between Swing (M15/H4) sweeps when --no-align-to-bar-close is set (default: 300.0).",
     )
     parser.add_argument(
         "--mode-stagger-seconds",
         type=float,
         default=DEFAULT_MODE_STAGGER_SECONDS,
-        help="Minimum gap in seconds between Scalp and Swing sweeps (default: 15.0).",
+        help="Minimum gap in seconds between Scalp and Swing sweeps when --no-align-to-bar-close is set (default: 15.0).",
+    )
+    parser.add_argument(
+        "--align-to-bar-close",
+        dest="align_to_bar_close",
+        action="store_true",
+        default=DEFAULT_ALIGN_TO_BAR_CLOSE,
+        help="Schedule Scalp at M5+4s and Swing at M15+18s UTC bar closes (default: enabled).",
+    )
+    parser.add_argument(
+        "--no-align-to-bar-close",
+        dest="align_to_bar_close",
+        action="store_false",
+        help="Use legacy interval/stagger scheduling instead of bar-close clock sync.",
+    )
+    parser.add_argument(
+        "--max-scalp-signal-age-seconds",
+        type=float,
+        default=DEFAULT_MAX_SCALP_SIGNAL_AGE_SECONDS,
+        help="Abort Market Scalp entries older than this age in seconds (default: 60.0).",
+    )
+    parser.add_argument(
+        "--max-swing-signal-age-seconds",
+        type=float,
+        default=DEFAULT_MAX_SWING_SIGNAL_AGE_SECONDS,
+        help="Abort Market Swing entries older than this age in seconds (default: 120.0).",
     )
     parser.add_argument(
         "--dry-run",
@@ -2612,6 +2788,9 @@ def parse_args(argv: Sequence[str] | None = None) -> RunnerConfig:
         scalp_interval_seconds=ns.scalp_interval_seconds,
         swing_interval_seconds=ns.swing_interval_seconds,
         mode_stagger_seconds=ns.mode_stagger_seconds,
+        align_to_bar_close=bool(ns.align_to_bar_close),
+        max_scalp_signal_age_seconds=ns.max_scalp_signal_age_seconds,
+        max_swing_signal_age_seconds=ns.max_swing_signal_age_seconds,
         dry_run=bool(ns.dry_run),
         once=bool(ns.once),
         max_cycles=ns.max_cycles,
@@ -2645,17 +2824,23 @@ def main(
 
 
 __all__ = [
+    "DEFAULT_ALIGN_TO_BAR_CLOSE",
     "DEFAULT_CONFIG_PATH",
     "DEFAULT_JOURNAL_PATH",
     "DEFAULT_KILL_SWITCH_PATH",
     "DEFAULT_LOCAL_DATA_DIR",
     "DEFAULT_LOCK_PATH",
+    "DEFAULT_MAX_SCALP_SIGNAL_AGE_SECONDS",
+    "DEFAULT_MAX_SWING_SIGNAL_AGE_SECONDS",
+    "DEFAULT_MIN_SIGNAL_AGE_SECONDS",
     "DEFAULT_MODE_STAGGER_SECONDS",
     "DEFAULT_PAIR_DELAY_SECONDS",
     "DEFAULT_POLL_INTERVAL_SECONDS",
+    "DEFAULT_SCALP_ALIGN_OFFSET_SECONDS",
     "DEFAULT_SCALP_INTERVAL_SECONDS",
     "DEFAULT_SETTLE_SECONDS",
     "DEFAULT_STATE_PATH",
+    "DEFAULT_SWING_ALIGN_OFFSET_SECONDS",
     "DEFAULT_SWING_INTERVAL_SECONDS",
     "MAJOR_12_PAIRS",
     "VALID_EVENTS",
@@ -2671,6 +2856,7 @@ __all__ = [
     "build_arg_parser",
     "build_effective_config",
     "main",
+    "next_aligned_sweep_utc",
     "parse_args",
     "redact_secrets",
 ]
