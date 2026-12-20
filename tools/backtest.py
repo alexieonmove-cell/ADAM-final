@@ -6,6 +6,7 @@ import argparse
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor
 import copy
 import csv
 from dataclasses import dataclass
@@ -68,6 +69,7 @@ DEFAULT_BACKTEST_DIR = Path("data/backtest")
 DEFAULT_PROGRESS_EVERY = 5000
 DEFAULT_CONTROL_SEEDS = 5
 DEFAULT_CONTROL_BASE_SEED = 1000
+MAX_WINDOWS_WORKERS = 61
 
 EPS = 1e-12
 _REPLACE_ATTEMPTS = 5
@@ -157,6 +159,110 @@ class StressConfig:
             raise ValueError(
                 f"slippage_bars must be an int >= 0, got {self.slippage_bars!r}"
             )
+
+
+@dataclass(frozen=True, slots=True)
+class ExitOverrideConfig:
+    """Simulator-only V7.1 exit mechanics override (defaults preserve V7 bit-for-bit)."""
+
+    move_t2_be_on_t1_fill: bool = False
+    be_buffer_pips: float = 0.2
+    soft_be_trigger_r: float | None = None
+    tp_front_run_pct: float = 1.0
+    max_t1_r: float | None = None
+    max_t2_r: float | None = None
+    step_lock_trigger_r: float | None = None
+    step_lock_sl_r: float | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.move_t2_be_on_t1_fill, bool):
+            raise ValueError(
+                f"move_t2_be_on_t1_fill must be bool, got {self.move_t2_be_on_t1_fill!r}"
+            )
+        _require_non_negative_finite(self.be_buffer_pips, "be_buffer_pips")
+        if self.soft_be_trigger_r is not None:
+            _require_positive_finite(self.soft_be_trigger_r, "soft_be_trigger_r")
+        _require_positive_finite(self.tp_front_run_pct, "tp_front_run_pct")
+        if self.max_t1_r is not None:
+            _require_positive_finite(self.max_t1_r, "max_t1_r")
+        if self.max_t2_r is not None:
+            _require_positive_finite(self.max_t2_r, "max_t2_r")
+        if (
+            self.max_t1_r is not None
+            and self.max_t2_r is not None
+            and self.max_t2_r < self.max_t1_r
+        ):
+            raise ValueError("max_t2_r must be >= max_t1_r")
+        if (self.step_lock_trigger_r is None) != (self.step_lock_sl_r is None):
+            raise ValueError("step_lock_trigger_r and step_lock_sl_r must be set together")
+        if self.step_lock_trigger_r is not None:
+            _require_positive_finite(self.step_lock_trigger_r, "step_lock_trigger_r")
+            assert self.step_lock_sl_r is not None
+            if (
+                isinstance(self.step_lock_sl_r, bool)
+                or not isinstance(self.step_lock_sl_r, (int, float))
+                or not math.isfinite(self.step_lock_sl_r)
+            ):
+                raise ValueError(
+                    f"step_lock_sl_r must be finite, got {self.step_lock_sl_r!r}"
+                )
+            if self.step_lock_sl_r >= self.step_lock_trigger_r:
+                raise ValueError("step_lock_sl_r must be < step_lock_trigger_r")
+
+    @property
+    def is_baseline_noop(self) -> bool:
+        """Return True when all fields equal neutral baseline defaults."""
+        return (
+            not self.move_t2_be_on_t1_fill
+            and self.soft_be_trigger_r is None
+            and self.tp_front_run_pct == 1.0
+            and self.max_t1_r is None
+            and self.max_t2_r is None
+            and self.step_lock_trigger_r is None
+        )
+
+
+def resolve_worker_count(workers: int) -> int:
+    """Resolve worker pool size (0 = CPU-1 auto, capped at 61 for Windows handles)."""
+    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 0:
+        raise ValueError(f"workers must be an integer >= 0, got {workers!r}")
+    if workers == 0:
+        cpu_fn = getattr(os, "process_cpu_count", None) or os.cpu_count
+        cpus = int(cpu_fn() or 1)
+        return min(MAX_WINDOWS_WORKERS, max(1, cpus - 1))
+    return min(MAX_WINDOWS_WORKERS, workers)
+
+
+@dataclass(frozen=True, slots=True)
+class BacktestScenario:
+    """One self-contained scenario executed sequentially or in parallel."""
+
+    name: str
+    stream_path: Path | None = None
+    stream: DecisionStream | None = None
+    m1_bars: tuple[M1BidAskBar, ...] | None = None
+    data_dir: Path | None = None
+    config_path: Path | None = None
+    config: Mapping[str, Any] | None = None
+    pair: str = "EUR_USD"
+    modes: tuple[Mode, ...] = ("scalp", "swing")
+    start_date: date | None = None
+    end_date: date | None = None
+    allow_oos: bool = False
+    initial_equity: float = DEFAULT_INITIAL_EQUITY
+    commission_per_lot: float = DEFAULT_COMMISSION_PER_LOT
+    stress: StressConfig | None = None
+    exit_override: ExitOverrideConfig | None = None
+    scalp_accept_tf: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ScenarioOutcome:
+    """Scenario identifier paired with its computed ``BacktestResult``."""
+
+    name: str
+    commission_per_lot: float
+    result: BacktestResult
 
 
 @dataclass(frozen=True, slots=True)
@@ -701,6 +807,60 @@ def _deserialize_order_plan(raw: Mapping[str, Any]) -> OrderPlan:
     )
 
 
+def _replay_mode_worker_task(
+    task: tuple[
+        tuple[M1BidAskBar, ...],
+        str,
+        Mode,
+        dict[str, Any],
+        float,
+        float,
+        date,
+        date,
+        int,
+    ],
+) -> tuple[DecisionStep, ...]:
+    """Top-level picklable worker evaluating one mode into sorted ``DecisionStep``s."""
+    (
+        ordered_m1,
+        clean_pair,
+        mode,
+        cfg,
+        tick_size,
+        pip_size,
+        start_date,
+        end_date,
+        progress_every,
+    ) = task
+    collected: list[DecisionStep] = []
+
+    def _collect(snap: Snapshot, decision: Decision, brain_state: BrainState) -> None:
+        collected.append(
+            DecisionStep(
+                mode=mode,
+                bar_close_utc=snap.now_utc,
+                spread=snap.spread,
+                is_frozen=brain_state.is_frozen,
+                decision=decision,
+            )
+        )
+
+    replay_mode(
+        ordered_m1,
+        clean_pair,
+        mode,
+        cfg,
+        tick_size=tick_size,
+        pip_size=pip_size,
+        start_date=start_date,
+        end_date=end_date,
+        progress_every=progress_every,
+        progress_fn=None,
+        on_step=_collect,
+    )
+    return tuple(collected)
+
+
 def build_decision_stream(
     m1_bars: Sequence[M1BidAskBar],
     pair: str,
@@ -713,11 +873,13 @@ def build_decision_stream(
     pip_size: float | None = None,
     progress_every: int = 0,
     progress_fn: Callable[[str], None] | None = None,
+    workers: int = 1,
 ) -> DecisionStream:
     """Evaluate ``core.brain.evaluate`` chronologically over loaded M1 Bid/Ask bars."""
     clean_pair = validate_pair(pair)
     norm_modes = _normalize_modes(modes)
     _require_non_negative_int(progress_every, "progress_every")
+    eff_workers = resolve_worker_count(workers)
     spec = default_symbol_spec(clean_pair, tick_size=tick_size, pip_size=pip_size)
     config_hash = compute_config_hash(config)
 
@@ -736,37 +898,57 @@ def build_decision_stream(
         )
 
     steps: list[DecisionStep] = []
-    for mode in norm_modes:
-        def _record_step(
-            snap: Snapshot,
-            decision: Decision,
-            brain_state: BrainState,
-            *,
-            active_mode: Mode = mode,
-        ) -> None:
-            steps.append(
-                DecisionStep(
-                    mode=active_mode,
-                    bar_close_utc=snap.now_utc,
-                    spread=snap.spread,
-                    is_frozen=brain_state.is_frozen,
-                    decision=decision,
-                )
+    if eff_workers > 1 and len(norm_modes) > 1:
+        plain_cfg = copy.deepcopy(dict(config))
+        tasks = [
+            (
+                ordered_m1,
+                clean_pair,
+                mode,
+                plain_cfg,
+                spec.tick_size,
+                spec.pip_size,
+                start_date,
+                end_date,
+                progress_every,
             )
+            for mode in norm_modes
+        ]
+        with ProcessPoolExecutor(max_workers=min(eff_workers, len(tasks))) as pool:
+            for mode_steps in pool.map(_replay_mode_worker_task, tasks):
+                steps.extend(mode_steps)
+    else:
+        for mode in norm_modes:
+            def _record_step(
+                snap: Snapshot,
+                decision: Decision,
+                brain_state: BrainState,
+                *,
+                active_mode: Mode = mode,
+            ) -> None:
+                steps.append(
+                    DecisionStep(
+                        mode=active_mode,
+                        bar_close_utc=snap.now_utc,
+                        spread=snap.spread,
+                        is_frozen=brain_state.is_frozen,
+                        decision=decision,
+                    )
+                )
 
-        replay_mode(
-            ordered_m1,
-            clean_pair,
-            mode,
-            config,
-            tick_size=spec.tick_size,
-            pip_size=spec.pip_size,
-            start_date=start_date,
-            end_date=end_date,
-            progress_every=progress_every,
-            progress_fn=progress_fn,
-            on_step=_record_step,
-        )
+            replay_mode(
+                ordered_m1,
+                clean_pair,
+                mode,
+                config,
+                tick_size=spec.tick_size,
+                pip_size=spec.pip_size,
+                start_date=start_date,
+                end_date=end_date,
+                progress_every=progress_every,
+                progress_fn=progress_fn,
+                on_step=_record_step,
+            )
 
     if len(norm_modes) > 1:
         steps.sort(key=lambda s: (s.bar_close_utc, 0 if s.mode == "scalp" else 1))
@@ -1264,6 +1446,95 @@ def _compute_backtest_metrics(
     )
 
 
+def _apply_target_overrides(
+    *,
+    entry: float,
+    stop: float,
+    t1: float,
+    t2: float,
+    side: Side,
+    exit_override: ExitOverrideConfig | None,
+) -> tuple[float, float]:
+    """Apply simulator-only front-run scaling and R-caps to T1/T2 targets."""
+    if exit_override is None or (
+        exit_override.tp_front_run_pct == 1.0
+        and exit_override.max_t1_r is None
+        and exit_override.max_t2_r is None
+    ):
+        return (t1, t2)
+
+    sign = 1.0 if side == "long" else -1.0
+    sl_dist = abs(entry - stop)
+    t1_dist = max(0.0, sign * (t1 - entry)) * exit_override.tp_front_run_pct
+    t2_dist = max(0.0, sign * (t2 - entry)) * exit_override.tp_front_run_pct
+    if exit_override.max_t1_r is not None:
+        t1_dist = min(t1_dist, exit_override.max_t1_r * sl_dist)
+    if exit_override.max_t2_r is not None:
+        t2_dist = min(t2_dist, exit_override.max_t2_r * sl_dist)
+    if t2_dist < t1_dist:
+        t2_dist = t1_dist
+    return (entry + sign * t1_dist, entry + sign * t2_dist)
+
+
+def _tighten_leg_sl(leg: _OpenLeg, side: Side, candidate_sl: float) -> None:
+    """Monotonically tighten a leg SL (never widen existing protection)."""
+    if leg.exit_time_utc is not None:
+        return
+    if side == "long":
+        if candidate_sl > leg.stop:
+            leg.stop = candidate_sl
+    else:
+        if candidate_sl < leg.stop:
+            leg.stop = candidate_sl
+
+
+def _apply_exit_overrides_after_bar(
+    idea: _ActiveIdea,
+    m1: M1BidAskBar,
+    spec: SymbolSpec,
+    exit_override: ExitOverrideConfig | None,
+) -> None:
+    """Apply simulator-only BE / soft-BE / step-lock rules strictly after M1 bar check."""
+    if exit_override is None or exit_override.is_baseline_noop:
+        return
+
+    sign = 1.0 if idea.side == "long" else -1.0
+    be_sl = idea.entry + sign * exit_override.be_buffer_pips * spec.pip_size
+
+    if (
+        exit_override.move_t2_be_on_t1_fill
+        and idea.t1_leg.exit_time_utc is not None
+        and idea.t1_leg.exit_reason == "TP_T1"
+        and idea.t2_leg.exit_time_utc is None
+    ):
+        _tighten_leg_sl(idea.t2_leg, idea.side, be_sl)
+
+    r_dist = abs(idea.entry - idea.stop)
+    if r_dist <= EPS:
+        r_dist = idea.r_distance
+    if r_dist <= EPS:
+        return
+
+    fav_price = m1.bid_h if idea.side == "long" else m1.ask_l
+    mfe_r = sign * (fav_price - idea.entry) / r_dist
+
+    if (
+        exit_override.soft_be_trigger_r is not None
+        and mfe_r >= exit_override.soft_be_trigger_r
+    ):
+        _tighten_leg_sl(idea.t1_leg, idea.side, be_sl)
+        _tighten_leg_sl(idea.t2_leg, idea.side, be_sl)
+
+    if (
+        exit_override.step_lock_trigger_r is not None
+        and exit_override.step_lock_sl_r is not None
+        and mfe_r >= exit_override.step_lock_trigger_r
+    ):
+        lock_sl = idea.entry + sign * exit_override.step_lock_sl_r * r_dist
+        _tighten_leg_sl(idea.t1_leg, idea.side, lock_sl)
+        _tighten_leg_sl(idea.t2_leg, idea.side, lock_sl)
+
+
 def simulate_stream(
     stream: DecisionStream,
     m1_bars: Sequence[M1BidAskBar],
@@ -1273,6 +1544,7 @@ def simulate_stream(
     initial_equity: float = DEFAULT_INITIAL_EQUITY,
     commission_per_lot: float = DEFAULT_COMMISSION_PER_LOT,
     stress: StressConfig | None = None,
+    exit_override: ExitOverrideConfig | None = None,
 ) -> BacktestResult:
     """Simulate M1 Bid/Ask fills, ``lifecycle.check_exits``, and ``risk.approve`` over a ``DecisionStream``."""
     _require_positive_finite(initial_equity, "initial_equity")
@@ -1432,6 +1704,7 @@ def simulate_stream(
             ):
                 closed_trades.append(_finalize_trade(idea))
             else:
+                _apply_exit_overrides_after_bar(idea, m1, spec, exit_override)
                 still_active.append(idea)
         active_ideas[:] = still_active
 
@@ -1471,6 +1744,7 @@ def simulate_stream(
                 ):
                     closed_trades.append(_finalize_trade(new_idea))
                 else:
+                    _apply_exit_overrides_after_bar(new_idea, m1, spec, exit_override)
                     active_ideas.append(new_idea)
             slipped_markets[:] = remaining_slipped
 
@@ -1549,6 +1823,7 @@ def simulate_stream(
                 ):
                     closed_trades.append(_finalize_trade(new_idea))
                 else:
+                    _apply_exit_overrides_after_bar(new_idea, m1, spec, exit_override)
                     active_ideas.append(new_idea)
             pending_limits[:] = remaining_limits
 
@@ -1711,8 +1986,14 @@ def simulate_stream(
                     idea_id = f"V7_{step.mode}_{orders_placed}"
                     shifted_entry = plan.entry + basis
                     shifted_stop = plan.stop + basis
-                    shifted_t1 = plan.t1 + basis
-                    shifted_t2 = plan.t2 + basis
+                    shifted_t1, shifted_t2 = _apply_target_overrides(
+                        entry=shifted_entry,
+                        stop=shifted_stop,
+                        t1=plan.t1 + basis,
+                        t2=plan.t2 + basis,
+                        side=plan.side,
+                        exit_override=exit_override,
+                    )
 
                     if plan.order_type == "market":
                         if stress is not None and stress.slippage_bars > 0:
@@ -2037,6 +2318,47 @@ def _run_single_control_seed(
     )
 
 
+def _run_control_seed_worker_task(
+    task: tuple[
+        int,
+        tuple[TradeRecord, ...],
+        dict[Mode, list[tuple[datetime, float, float, float]]],
+        tuple[M1BidAskBar, ...],
+        dict[str, Any],
+        str,
+        tuple[Mode, ...],
+        SymbolSpec,
+        float,
+        float,
+    ],
+) -> BacktestMetrics:
+    """Top-level picklable worker executing one random-control seed."""
+    (
+        seed,
+        baseline_trades,
+        valid_slots_by_mode,
+        ordered_m1,
+        cfg,
+        pair,
+        modes,
+        spec,
+        initial_equity,
+        commission_per_lot,
+    ) = task
+    return _run_single_control_seed(
+        seed,
+        baseline_trades,
+        valid_slots_by_mode,
+        ordered_m1,
+        cfg,
+        pair=pair,
+        modes=modes,
+        spec=spec,
+        initial_equity=initial_equity,
+        commission_per_lot=commission_per_lot,
+    )
+
+
 def run_random_control(
     baseline: BacktestResult,
     m1_bars: Sequence[M1BidAskBar],
@@ -2047,8 +2369,10 @@ def run_random_control(
     symbol_spec: SymbolSpec | None = None,
     initial_equity: float = DEFAULT_INITIAL_EQUITY,
     commission_per_lot: float = DEFAULT_COMMISSION_PER_LOT,
+    workers: int = 1,
 ) -> RandomControlResult:
     """Run seeded random-timestamp / random-side control matching baseline trade template stats."""
+    eff_workers = resolve_worker_count(workers)
     if isinstance(seeds, int):
         n_seeds = _require_non_negative_int(seeds, "seeds")
         seed_tuple = tuple(base_seed + i for i in range(n_seeds))
@@ -2118,21 +2442,41 @@ def run_random_control(
                     )
         valid_slots_by_mode[mode] = slots
 
-    per_seed = tuple(
-        _run_single_control_seed(
-            s,
-            baseline.trades,
-            valid_slots_by_mode,
-            ordered_m1,
-            config,
-            pair=baseline.pair,
-            modes=baseline.modes,
-            spec=spec,
-            initial_equity=initial_equity,
-            commission_per_lot=commission_per_lot,
+    if eff_workers > 1 and len(seed_tuple) > 1:
+        plain_cfg = copy.deepcopy(dict(config))
+        tasks = [
+            (
+                s,
+                baseline.trades,
+                valid_slots_by_mode,
+                ordered_m1,
+                plain_cfg,
+                baseline.pair,
+                baseline.modes,
+                spec,
+                initial_equity,
+                commission_per_lot,
+            )
+            for s in seed_tuple
+        ]
+        with ProcessPoolExecutor(max_workers=min(eff_workers, len(tasks))) as pool:
+            per_seed = tuple(pool.map(_run_control_seed_worker_task, tasks))
+    else:
+        per_seed = tuple(
+            _run_single_control_seed(
+                s,
+                baseline.trades,
+                valid_slots_by_mode,
+                ordered_m1,
+                config,
+                pair=baseline.pair,
+                modes=baseline.modes,
+                spec=spec,
+                initial_equity=initial_equity,
+                commission_per_lot=commission_per_lot,
+            )
+            for s in seed_tuple
         )
-        for s in seed_tuple
-    )
 
     exp_mean, exp_std = _mean_and_std([m.mean_r for m in per_seed])
     pf_mean, pf_std = _mean_and_std([m.profit_factor for m in per_seed])
@@ -2297,6 +2641,134 @@ def _report_to_dict(
     return payload
 
 
+_WORKER_M1_CACHE: dict[tuple[str, str, date, date], tuple[M1BidAskBar, ...]] = {}
+_WORKER_STREAM_CACHE: dict[tuple[str, str, tuple[Mode, ...], date, date, str], DecisionStream] = {}
+
+
+def _run_scenario_task(scenario: BacktestScenario) -> ScenarioOutcome:
+    """Top-level picklable worker executing one ``BacktestScenario``."""
+    raw_cfg: Mapping[str, Any]
+    if scenario.config is not None:
+        raw_cfg = scenario.config
+    else:
+        cfg_p = DEFAULT_CONFIG_PATH if scenario.config_path is None else Path(scenario.config_path)
+        raw_cfg = load_config(cfg_p)
+    cfg = _apply_scalp_accept_tf_override(raw_cfg, scenario.scalp_accept_tf)
+
+    clean_pair = validate_pair(scenario.pair)
+    norm_modes = _normalize_modes(scenario.modes)
+    spec = default_symbol_spec(clean_pair)
+
+    if scenario.m1_bars is not None:
+        ordered_m1 = _ensure_ascending_m1(scenario.m1_bars)
+        eff_start = (
+            ordered_m1[0].open_time_utc.date()
+            if scenario.start_date is None and ordered_m1
+            else scenario.start_date
+        )
+        eff_end = (
+            ordered_m1[-1].open_time_utc.date()
+            if scenario.end_date is None and ordered_m1
+            else scenario.end_date
+        )
+        if eff_start is None or eff_end is None:
+            raise ValueError("Cannot infer start_date/end_date from empty m1_bars")
+        validate_oos_guard(eff_end, allow_oos=scenario.allow_oos)
+    else:
+        root_dir = DEFAULT_DATA_DIR if scenario.data_dir is None else Path(scenario.data_dir)
+        if scenario.start_date is None or scenario.end_date is None:
+            inf_s, inf_e = infer_date_range(root_dir, clean_pair)
+            eff_start = inf_s if scenario.start_date is None else scenario.start_date
+            eff_end = inf_e if scenario.end_date is None else scenario.end_date
+        else:
+            eff_start = scenario.start_date
+            eff_end = scenario.end_date
+        if eff_start > eff_end:
+            raise ValueError(
+                f"start_date ({eff_start.isoformat()}) must be <= end_date ({eff_end.isoformat()})"
+            )
+        validate_oos_guard(eff_end, allow_oos=scenario.allow_oos)
+        m1_key = (str(root_dir.resolve()), clean_pair, eff_start, eff_end)
+        cached_m1 = _WORKER_M1_CACHE.get(m1_key)
+        if cached_m1 is None:
+            loaded_m1, _ = load_date_range(root_dir, clean_pair, eff_start, eff_end)
+            cached_m1 = _ensure_ascending_m1(loaded_m1)
+            _WORKER_M1_CACHE[m1_key] = cached_m1
+        ordered_m1 = cached_m1
+
+    if scenario.stream is not None:
+        stream = scenario.stream
+    elif scenario.stream_path is not None:
+        sp = Path(scenario.stream_path)
+        cfg_hash = compute_config_hash(cfg)
+        s_key = (
+            str(sp.resolve()),
+            clean_pair,
+            norm_modes,
+            eff_start,
+            eff_end,
+            cfg_hash,
+        )
+        cached_stream = _WORKER_STREAM_CACHE.get(s_key)
+        if cached_stream is None:
+            cached_stream = load_decision_stream(
+                sp,
+                expected_config=cfg,
+                expected_pair=clean_pair,
+                expected_modes=norm_modes,
+                expected_start_date=eff_start,
+                expected_end_date=eff_end,
+                expected_tick_size=spec.tick_size,
+                expected_pip_size=spec.pip_size,
+                expected_m1_count=len(ordered_m1),
+            )
+            _WORKER_STREAM_CACHE[s_key] = cached_stream
+        stream = cached_stream
+    else:
+        stream = build_decision_stream(
+            ordered_m1,
+            clean_pair,
+            norm_modes,
+            cfg,
+            start_date=eff_start,
+            end_date=eff_end,
+            tick_size=spec.tick_size,
+            pip_size=spec.pip_size,
+        )
+
+    res = simulate_stream(
+        stream,
+        ordered_m1,
+        cfg,
+        symbol_spec=spec,
+        initial_equity=scenario.initial_equity,
+        commission_per_lot=scenario.commission_per_lot,
+        stress=scenario.stress,
+        exit_override=scenario.exit_override,
+    )
+    return ScenarioOutcome(
+        name=scenario.name,
+        commission_per_lot=scenario.commission_per_lot,
+        result=res,
+    )
+
+
+def run_backtest_scenarios(
+    scenarios: Sequence[BacktestScenario],
+    *,
+    workers: int = 1,
+) -> tuple[ScenarioOutcome, ...]:
+    """Execute independent backtest scenarios sequentially or in parallel (deterministic order)."""
+    eff_workers = resolve_worker_count(workers)
+    scenario_tuple = tuple(scenarios)
+    if not scenario_tuple:
+        return ()
+    if eff_workers <= 1 or len(scenario_tuple) <= 1:
+        return tuple(_run_scenario_task(s) for s in scenario_tuple)
+    with ProcessPoolExecutor(max_workers=min(eff_workers, len(scenario_tuple))) as pool:
+        return tuple(pool.map(_run_scenario_task, scenario_tuple))
+
+
 def _run_backtest_pipeline(
     *,
     config_path: Path = DEFAULT_CONFIG_PATH,
@@ -2314,8 +2786,10 @@ def _run_backtest_pipeline(
     save_stream_path: Path | None = None,
     load_stream_path: Path | None = None,
     stress: StressConfig | None = None,
+    exit_override: ExitOverrideConfig | None = None,
     control_seeds: int = 0,
     control_base_seed: int = DEFAULT_CONTROL_BASE_SEED,
+    workers: int = 1,
     out_csv: Path | None = None,
     out_json: Path | None = None,
     progress_every: int = DEFAULT_PROGRESS_EVERY,
@@ -2323,6 +2797,7 @@ def _run_backtest_pipeline(
 ) -> tuple[BacktestResult, RandomControlResult | None, Path | None, Path | None, int]:
     if save_stream_path is not None and load_stream_path is not None:
         raise ValueError("Cannot pass both save_stream_path and load_stream_path")
+    eff_workers = resolve_worker_count(workers)
 
     raw_cfg = load_config(Path(config_path))
     cfg = _apply_scalp_accept_tf_override(raw_cfg, scalp_accept_tf)
@@ -2380,6 +2855,7 @@ def _run_backtest_pipeline(
             pip_size=spec.pip_size,
             progress_every=progress_every,
             progress_fn=progress_fn,
+            workers=eff_workers,
         )
         if save_stream_path is not None:
             save_decision_stream(Path(save_stream_path), stream)
@@ -2392,6 +2868,7 @@ def _run_backtest_pipeline(
         initial_equity=initial_equity,
         commission_per_lot=commission_per_lot,
         stress=stress,
+        exit_override=exit_override,
     )
 
     ctrl_res: RandomControlResult | None = None
@@ -2405,6 +2882,7 @@ def _run_backtest_pipeline(
             symbol_spec=spec,
             initial_equity=initial_equity,
             commission_per_lot=commission_per_lot,
+            workers=eff_workers,
         )
 
     if out_csv is not None:
@@ -2441,6 +2919,8 @@ def run_backtest(
     save_stream_path: Path | None = None,
     load_stream_path: Path | None = None,
     stress: StressConfig | None = None,
+    exit_override: ExitOverrideConfig | None = None,
+    workers: int = 1,
     out_csv: Path | None = None,
     out_json: Path | None = None,
     progress_every: int = DEFAULT_PROGRESS_EVERY,
@@ -2463,7 +2943,9 @@ def run_backtest(
         save_stream_path=save_stream_path,
         load_stream_path=load_stream_path,
         stress=stress,
+        exit_override=exit_override,
         control_seeds=0,
+        workers=workers,
         out_csv=out_csv,
         out_json=out_json,
         progress_every=progress_every,
@@ -2591,6 +3073,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--out-csv", type=Path, default=None)
     parser.add_argument("--out-json", type=Path, default=None)
     parser.add_argument("--progress-every", type=int, default=DEFAULT_PROGRESS_EVERY)
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Worker process count (>=1, or 0 for auto CPU-1 capped at 61 on Windows).",
+    )
     return parser
 
 
@@ -2602,6 +3090,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--progress-every must be >= 0")
     if args.control_seeds < 0:
         parser.error("--control-seeds must be >= 0")
+    if args.workers < 0:
+        parser.error("--workers must be >= 0")
 
     stress_cfg = (
         StressConfig(
@@ -2663,6 +3153,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             stress=stress_cfg,
             control_seeds=args.control_seeds,
             control_base_seed=args.control_base_seed,
+            workers=args.workers,
             out_csv=out_csv,
             out_json=out_json,
             progress_every=args.progress_every,
@@ -2693,13 +3184,17 @@ __all__ = [
     "DEFAULT_INITIAL_EQUITY",
     "DEFAULT_OOS_START",
     "DEFAULT_PROGRESS_EVERY",
+    "MAX_WINDOWS_WORKERS",
     "TRADE_CSV_COLUMNS",
     "BacktestMetrics",
     "BacktestResult",
+    "BacktestScenario",
     "DecisionStep",
     "DecisionStream",
     "DiagnosticSlices",
+    "ExitOverrideConfig",
     "RandomControlResult",
+    "ScenarioOutcome",
     "SliceMetrics",
     "StressConfig",
     "TradeRecord",
@@ -2708,7 +3203,9 @@ __all__ = [
     "default_symbol_spec",
     "load_decision_stream",
     "main",
+    "resolve_worker_count",
     "run_backtest",
+    "run_backtest_scenarios",
     "run_random_control",
     "save_decision_stream",
     "simulate_stream",

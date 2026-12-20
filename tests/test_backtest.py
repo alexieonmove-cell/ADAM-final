@@ -20,8 +20,10 @@ from tools.backtest import (
     DEFAULT_OOS_START,
     BacktestMetrics,
     BacktestResult,
+    BacktestScenario,
     DecisionStep,
     DecisionStream,
+    ExitOverrideConfig,
     RandomControlResult,
     StressConfig,
     build_decision_stream,
@@ -29,11 +31,19 @@ from tools.backtest import (
     default_symbol_spec,
     load_decision_stream,
     main,
+    resolve_worker_count,
     run_backtest,
+    run_backtest_scenarios,
     run_random_control,
     save_decision_stream,
     simulate_stream,
     validate_oos_guard,
+)
+from tools.bench_v71_exits import (
+    EXIT_VARIANTS,
+    format_markdown_report,
+    main as bench_main,
+    run_benchmark,
 )
 
 
@@ -1388,4 +1398,480 @@ def test_diagnostic_slices_all_buckets_and_sessions_exact_partition() -> None:
     }
     hour_counts = {s.label: s.trades for s in res.slices.by_utc_hour if s.trades > 0}
     assert hour_counts == {"02": 1, "09": 1, "15": 1, "22": 1}
+
+
+# ---------------------------------------------------------------------------
+# 11. Multi-Core Workers & Deterministic Parallel Execution
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_worker_count_auto_and_windows_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Worker resolver respects Windows 61-handle cap and 0=auto CPU-1 logic."""
+    assert resolve_worker_count(1) == 1
+    assert resolve_worker_count(4) == 4
+    assert resolve_worker_count(128) == 61
+
+    with pytest.raises(ValueError, match="workers"):
+        resolve_worker_count(-1)
+
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 1, raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: 1)
+    assert resolve_worker_count(0) == 1
+
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 12, raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: 12)
+    assert resolve_worker_count(0) == 11
+
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 96, raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: 96)
+    assert resolve_worker_count(0) == 61
+
+
+def test_workers_parallel_deterministic_bit_for_bit_parity(tmp_path: Path) -> None:
+    """workers=4 and workers=0 match workers=1 bit-for-bit across runs and scenarios."""
+    cfg = _make_config()
+    cfg_path = _write_config(tmp_path / "config.yaml", cfg)
+    data_dir = tmp_path / "oanda"
+    start_t = datetime(2025, 1, 6, 0, 0, tzinfo=UTC)
+    bars = _build_multi_signal_m1_stream(start_t)
+    _write_bars_by_day(data_dir, "EUR_USD", bars)
+
+    stream_w1 = build_decision_stream(
+        bars,
+        "EUR_USD",
+        ("scalp", "swing"),
+        cfg,
+        start_date=date(2025, 1, 6),
+        end_date=date(2025, 1, 7),
+        workers=1,
+    )
+    stream_w4 = build_decision_stream(
+        bars,
+        "EUR_USD",
+        ("scalp", "swing"),
+        cfg,
+        start_date=date(2025, 1, 6),
+        end_date=date(2025, 1, 7),
+        workers=4,
+    )
+    assert stream_w1 == stream_w4
+
+    res_w1 = run_backtest(
+        config_path=cfg_path,
+        data_dir=data_dir,
+        pair="EUR_USD",
+        modes=("scalp", "swing"),
+        start_date=date(2025, 1, 6),
+        end_date=date(2025, 1, 7),
+        workers=1,
+    )
+    res_w4 = run_backtest(
+        config_path=cfg_path,
+        data_dir=data_dir,
+        pair="EUR_USD",
+        modes=("scalp", "swing"),
+        start_date=date(2025, 1, 6),
+        end_date=date(2025, 1, 7),
+        workers=4,
+    )
+
+    assert res_w1 == res_w4
+
+    ctrl_w1 = run_random_control(res_w1, bars, cfg, seeds=4, workers=1)
+    ctrl_w4 = run_random_control(res_w1, bars, cfg, seeds=4, workers=4)
+    assert ctrl_w1 == ctrl_w4
+
+    scenarios = (
+        BacktestScenario(
+            name="base_zero",
+            stream=stream_w1,
+            m1_bars=tuple(bars),
+            config=cfg,
+            commission_per_lot=0.0,
+            exit_override=ExitOverrideConfig(),
+        ),
+        BacktestScenario(
+            name="stage1_be",
+            stream=stream_w1,
+            m1_bars=tuple(bars),
+            config=cfg,
+            commission_per_lot=7.0,
+            exit_override=ExitOverrideConfig(move_t2_be_on_t1_fill=True),
+        ),
+        BacktestScenario(
+            name="capped_front_run",
+            stream=stream_w1,
+            m1_bars=tuple(bars),
+            config=cfg,
+            commission_per_lot=7.0,
+            exit_override=ExitOverrideConfig(
+                move_t2_be_on_t1_fill=True,
+                tp_front_run_pct=0.85,
+                max_t1_r=1.2,
+                max_t2_r=2.5,
+            ),
+        ),
+        BacktestScenario(
+            name="step_lock",
+            stream=stream_w1,
+            m1_bars=tuple(bars),
+            config=cfg,
+            commission_per_lot=0.0,
+            exit_override=ExitOverrideConfig(
+                move_t2_be_on_t1_fill=True,
+                max_t1_r=1.5,
+                max_t2_r=3.0,
+                step_lock_trigger_r=2.0,
+                step_lock_sl_r=1.0,
+            ),
+        ),
+    )
+    out_w1 = run_backtest_scenarios(scenarios, workers=1)
+    out_w4 = run_backtest_scenarios(scenarios, workers=4)
+    assert [o.name for o in out_w1] == [o.name for o in out_w4]
+    for o1, o4 in zip(out_w1, out_w4, strict=True):
+        assert o1.result == o4.result
+
+    csv1 = tmp_path / "w1.csv"
+    csv4 = tmp_path / "w4.csv"
+    assert (
+        main(
+            [
+                "--config",
+                str(cfg_path),
+                "--data-dir",
+                str(data_dir),
+                "--pair",
+                "EUR_USD",
+                "--mode",
+                "scalp",
+                "--mode",
+                "swing",
+                "--start",
+                "2025-01-06",
+                "--end",
+                "2025-01-07",
+                "--workers",
+                "1",
+                "--out-csv",
+                str(csv1),
+            ]
+        )
+        == 0
+    )
+    assert (
+        main(
+            [
+                "--config",
+                str(cfg_path),
+                "--data-dir",
+                str(data_dir),
+                "--pair",
+                "EUR_USD",
+                "--mode",
+                "scalp",
+                "--mode",
+                "swing",
+                "--start",
+                "2025-01-06",
+                "--end",
+                "2025-01-07",
+                "--workers",
+                "0",
+                "--out-csv",
+                str(csv4),
+            ]
+        )
+        == 0
+    )
+    assert csv1.read_text(encoding="utf-8") == csv4.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# 12. Simulator-Only ExitOverrideConfig Mechanics
+# ---------------------------------------------------------------------------
+
+
+def test_exit_override_default_preserves_baseline_bit_for_bit() -> None:
+    """ExitOverrideConfig() with defaults matches exit_override=None bit-for-bit."""
+    cfg = _make_config()
+    day = datetime(2025, 1, 6, 0, 0, tzinfo=UTC)
+    bars: list[M1BidAskBar] = []
+    for m in range(25):
+        t = day + timedelta(minutes=m)
+        bars.append(_m1_bar(t, 1.10200, 1.10220, 1.10180, 1.10200))
+    # Spike to T1 (1.10350) then drop through initial SL (1.10100)
+    bars.append(_m1_bar(day + timedelta(minutes=25), 1.10200, 1.10360, 1.10190, 1.10310))
+    bars.append(_m1_bar(day + timedelta(minutes=26), 1.10300, 1.10310, 1.10080, 1.10090))
+
+    plan = _make_plan(
+        mode="scalp",
+        setup="rejection",
+        side="long",
+        order_type="market",
+        bar_close_utc=day + timedelta(minutes=24),
+        entry=1.10200,
+        stop=1.10100,
+        t1=1.10350,
+        t2=1.10500,
+        r_distance=0.00100,
+    )
+    steps = [DecisionStep("scalp", day + timedelta(minutes=24), 0.00005, True, plan)]
+    stream = _stream_from_steps(cfg, bars, steps, modes=("scalp",))
+
+    base = simulate_stream(stream, bars, cfg)
+    with_default = simulate_stream(stream, bars, cfg, exit_override=ExitOverrideConfig())
+
+    assert base == with_default
+
+
+def test_exit_override_move_t2_be_soft_be_front_run_caps_and_step_lock() -> None:
+    """Verify BE-on-T1 (zero same-bar lookahead), soft-BE, front-run, caps, and step-lock."""
+    cfg = _make_config()
+    day = datetime(2025, 1, 6, 0, 0, tzinfo=UTC)
+
+    # Plan: long entry=1.10200, SL=1.10100 (1R=10p), T1=1.10400 (2.0R), T2=1.10600 (4.0R)
+    plan = _make_plan(
+        mode="scalp",
+        setup="rejection",
+        side="long",
+        order_type="market",
+        bar_close_utc=day + timedelta(minutes=1),
+        entry=1.10200,
+        stop=1.10100,
+        t1=1.10400,
+        t2=1.10600,
+        r_distance=0.00100,
+    )
+
+    # 1) move_t2_be_on_t1_fill without same-bar lookahead:
+    # Bar m=1 opens 01m..02m -> step bar_close_utc=02m enters at 1.10200.
+    # Bar m=2 (02m..03m): bid_h hits T1=1.10400 AND bid_l drops to 1.10150 (> initial SL 1.10100).
+    #   Same-bar NO-LOOKAHEAD: T2 must NOT get stopped at BE on m=2 even though bid_l <= 1.10202!
+    # Bar m=3 (03m..04m): bid_o=1.10300, bid_l drops to 1.10190 -> T2 stops at BE+0.2p = 1.10202.
+    be_bars = [
+        _m1_bar(day, 1.10200, 1.10210, 1.10190, 1.10200),
+        _m1_bar(day + timedelta(minutes=1), 1.10200, 1.10205, 1.10195, 1.10200),
+        _m1_bar(day + timedelta(minutes=2), 1.10205, 1.10410, 1.10150, 1.10300),
+        _m1_bar(day + timedelta(minutes=3), 1.10300, 1.10305, 1.10190, 1.10195),
+    ]
+    end_reject = DecisionStep(
+        "scalp",
+        day + timedelta(minutes=4),
+        0.00005,
+        True,
+        Reject("EUR_USD", "scalp", day + timedelta(minutes=4), "NO_SETUP"),
+    )
+    steps = [
+        DecisionStep("scalp", day + timedelta(minutes=1), 0.00005, True, plan),
+        end_reject,
+    ]
+    be_stream = _stream_from_steps(cfg, be_bars, steps, modes=("scalp",))
+
+    be_res = simulate_stream(
+        be_stream,
+        be_bars,
+        cfg,
+        commission_per_lot=0.0,
+        exit_override=ExitOverrideConfig(move_t2_be_on_t1_fill=True, be_buffer_pips=0.2),
+    )
+    assert be_res.metrics.trades_closed == 1
+    tr_be = be_res.trades[0]
+    assert tr_be.t1_exit_reason == "TP_T1"
+    assert tr_be.t2_exit_reason == "SL"
+    assert tr_be.exit_time_utc == day + timedelta(minutes=4)  # exited on m=3, NOT m=2
+    assert tr_be.t2_exit_price == pytest.approx(1.10202, abs=1e-7)
+
+    # 2) tp_front_run_pct + max_t1_r + max_t2_r + soft_be_trigger_r:
+    # With tp_front_run_pct=0.85: raw T1=2.0*0.85=1.7R (1.10370), T2=4.0*0.85=3.4R (1.10540).
+    # With max_t1_r=1.2, max_t2_r=2.5 -> capped T1=1.2R=1.10320, T2=2.5R=1.10450.
+    # soft_be_trigger_r=0.9: m=2 reaches 0.95R (1.10295, below T1=1.10320), m=3 hits 1.10201 -> both legs stop at BE+0.2p=1.10202.
+    soft_bars = [
+        _m1_bar(day, 1.10200, 1.10210, 1.10190, 1.10200),
+        _m1_bar(day + timedelta(minutes=1), 1.10200, 1.10205, 1.10195, 1.10200),
+        _m1_bar(day + timedelta(minutes=2), 1.10205, 1.10295, 1.10180, 1.10250),
+        _m1_bar(day + timedelta(minutes=3), 1.10240, 1.10245, 1.10200, 1.10205),
+    ]
+    soft_stream = _stream_from_steps(cfg, soft_bars, steps, modes=("scalp",))
+    soft_res = simulate_stream(
+        soft_stream,
+        soft_bars,
+        cfg,
+        commission_per_lot=0.0,
+        exit_override=ExitOverrideConfig(
+            soft_be_trigger_r=0.9,
+            be_buffer_pips=0.2,
+            tp_front_run_pct=0.85,
+            max_t1_r=1.2,
+            max_t2_r=2.5,
+        ),
+    )
+    assert soft_res.metrics.trades_closed == 1
+    tr_soft = soft_res.trades[0]
+    assert tr_soft.t1 == pytest.approx(1.10320, abs=1e-7)
+    assert tr_soft.t2 == pytest.approx(1.10450, abs=1e-7)
+    assert tr_soft.t1_exit_reason == "SL"
+    assert tr_soft.t2_exit_reason == "SL"
+    assert tr_soft.t1_exit_price == pytest.approx(1.10202, abs=1e-7)
+    assert tr_soft.t2_exit_price == pytest.approx(1.10202, abs=1e-7)
+
+    # 3) step_lock_trigger_r=2.0 -> step_lock_sl_r=1.0 (with max_t1_r=1.5, max_t2_r=3.0):
+    # m=2 hits T1=1.5R (1.10350) and MFE=2.1R (1.10410) -> step lock moves T2 SL to +1.0R (1.10300, strictly tighter than BE+0.2p!).
+    # m=3 pulls back to 1.10290 -> T2 stops at +1.0R = 1.10300.
+    lock_bars = [
+        _m1_bar(day, 1.10200, 1.10210, 1.10190, 1.10200),
+        _m1_bar(day + timedelta(minutes=1), 1.10200, 1.10205, 1.10195, 1.10200),
+        _m1_bar(day + timedelta(minutes=2), 1.10205, 1.10410, 1.10200, 1.10380),
+        _m1_bar(day + timedelta(minutes=3), 1.10360, 1.10365, 1.10290, 1.10295),
+    ]
+    lock_stream = _stream_from_steps(cfg, lock_bars, steps, modes=("scalp",))
+    lock_res = simulate_stream(
+        lock_stream,
+        lock_bars,
+        cfg,
+        commission_per_lot=0.0,
+        exit_override=ExitOverrideConfig(
+            move_t2_be_on_t1_fill=True,
+            max_t1_r=1.5,
+            max_t2_r=3.0,
+            step_lock_trigger_r=2.0,
+            step_lock_sl_r=1.0,
+        ),
+    )
+    assert lock_res.metrics.trades_closed == 1
+    tr_lock = lock_res.trades[0]
+    assert tr_lock.t1_exit_reason == "TP_T1"
+    assert tr_lock.t1_exit_price == pytest.approx(1.10350, abs=1e-7)
+    assert tr_lock.t2_exit_reason == "SL"
+    assert tr_lock.t2_exit_price == pytest.approx(1.10300, abs=1e-7)
+
+    # 4) Short-side symmetry for BE-on-T1 and step-lock (+2.0R -> +1.0R):
+    short_plan = _make_plan(
+        mode="scalp",
+        setup="rejection",
+        side="short",
+        order_type="market",
+        bar_close_utc=day + timedelta(minutes=1),
+        entry=1.10200,
+        stop=1.10300,
+        t1=1.10000,
+        t2=1.09800,
+        r_distance=0.00100,
+    )
+    short_steps = [
+        DecisionStep("scalp", day + timedelta(minutes=1), 0.00005, True, short_plan),
+        end_reject,
+    ]
+    short_bars = [
+        _m1_bar(day, 1.10200, 1.10210, 1.10190, 1.10200),
+        _m1_bar(day + timedelta(minutes=1), 1.10200, 1.10205, 1.10195, 1.10200),
+        _m1_bar(day + timedelta(minutes=2), 1.10190, 1.10200, 1.09985, 1.10020),
+        _m1_bar(day + timedelta(minutes=3), 1.10030, 1.10110, 1.10025, 1.10105),
+    ]
+    short_stream = _stream_from_steps(cfg, short_bars, short_steps, modes=("scalp",))
+    short_res = simulate_stream(
+        short_stream,
+        short_bars,
+        cfg,
+        commission_per_lot=0.0,
+        exit_override=ExitOverrideConfig(
+            move_t2_be_on_t1_fill=True,
+            max_t1_r=1.5,
+            max_t2_r=3.0,
+            step_lock_trigger_r=2.0,
+            step_lock_sl_r=1.0,
+        ),
+    )
+    assert short_res.metrics.trades_closed == 1
+    tr_short = short_res.trades[0]
+    assert tr_short.t1_exit_reason == "TP_T1"
+    assert tr_short.t1_exit_price == pytest.approx(1.10050, abs=1e-7)
+    assert tr_short.t2_exit_reason == "SL"
+    assert tr_short.t2_exit_price == pytest.approx(1.10100, abs=1e-7)
+
+
+def test_bench_v71_exits_variants_oos_guard_and_parallel_execution(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Benchmark runner exposes all 7 V7.1 variants, enforces OOS guard, and runs parallel IS."""
+    assert [v.name for v in EXIT_VARIANTS] == [
+        "V7_BASELINE",
+        "STAGE1_BE_ON_T1",
+        "CAP_T1_1.2R_T2_2.5R_BE",
+        "CAP_T1_1.5R_T2_3.0R_BE",
+        "FRONT_RUN_85_BE",
+        "SOFT_BE_0.9R_CAP_1.5_2.5",
+        "STEP_LOCK_2R_TO_1R_CAP",
+    ]
+
+    cfg = _make_config()
+    cfg_path = _write_config(tmp_path / "config.yaml", cfg)
+    data_dir = tmp_path / "oanda"
+    start_t = datetime(2025, 1, 6, 0, 0, tzinfo=UTC)
+    bars = _build_multi_signal_m1_stream(start_t)
+    _write_bars_by_day(data_dir, "EUR_USD", bars)
+
+    # OOS guard must reject >= 2025-12-13
+    with pytest.raises(ValueError, match="OOS"):
+        run_benchmark(
+            config_path=cfg_path,
+            data_dir=data_dir,
+            start_date=date(2025, 1, 6),
+            end_date=date(2025, 12, 13),
+            workers=2,
+        )
+    assert (
+        bench_main(
+            [
+                "--config",
+                str(cfg_path),
+                "--data-dir",
+                str(data_dir),
+                "--end",
+                "2025-12-13",
+            ]
+        )
+        == 1
+    )
+
+    report = run_benchmark(
+        config_path=cfg_path,
+        data_dir=data_dir,
+        start_date=date(2025, 1, 6),
+        end_date=date(2025, 1, 7),
+        workers=2,
+        measure_speedup=True,
+    )
+    assert report.pairs == ("EUR_USD",)
+    assert report.parity_verified is True
+    assert len(report.rows) == 28  # 7 variants x 2 modes x 2 commission tiers
+    md = format_markdown_report(report)
+    assert "Scalp — $0/lot Commission" in md
+    assert "Swing — $0/lot Commission" in md
+    assert "Scalp — $7/lot Commission" in md
+    assert "Swing — $7/lot Commission" in md
+    assert "speedup" in md
+
+    rc = bench_main(
+        [
+            "--config",
+            str(cfg_path),
+            "--data-dir",
+            str(data_dir),
+            "--start",
+            "2025-01-06",
+            "--end",
+            "2025-01-07",
+            "--workers",
+            "1",
+        ]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "CAP_T1_1.2R_T2_2.5R_BE" in out
+
+
+
 
