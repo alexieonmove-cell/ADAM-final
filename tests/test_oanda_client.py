@@ -1056,3 +1056,119 @@ def test_forward_pagination_stops_on_exact_now_utc_or_zero_new_bars() -> None:
     assert len(session.calls) == 3
 
 
+def test_request_json_surfaces_sanitized_truncated_oanda_error_message() -> None:
+    """HTTP 4xx errors include sanitized, secret-redacted, <=200-char OANDA errorMessage."""
+    now_utc = datetime(2026, 12, 21, 6, 26, 15, tzinfo=UTC)
+    long_msg = (
+        f"Invalid value specified for 'to'. Token={DUMMY_SECRET}\n"
+        + ("x" * 260)
+    )
+    session = FakeSession(
+        [
+            FakeResponse(
+                400,
+                json_data={"errorMessage": long_msg},
+            )
+        ]
+    )
+    feed = OandaLiveFeed(
+        _make_config(),
+        required_bars=5,
+        session=session,
+        clock_fn=lambda: now_utc,
+        sleep_fn=lambda _: None,
+    )
+
+    with pytest.raises(OandaApiError) as exc_info:
+        feed.bootstrap("EUR_USD", now_utc=now_utc)
+
+    msg = str(exc_info.value)
+    assert "HTTP 400" in msg
+    assert "bootstrap-history" in msg
+    assert "EUR_USD" in msg
+    assert "Invalid value specified for 'to'." in msg
+    assert DUMMY_SECRET not in msg
+    assert "[REDACTED]" in msg
+    assert "\n" not in msg
+    # Extract suffix after ': ' and verify <= 200 chars
+    _, detail = msg.split(": ", 1)
+    assert len(detail) <= 200
+
+
+def test_bootstrap_monday_clock_skew_clamps_to_and_falls_back_on_future_400() -> None:
+    """Monday bootstrap clamps 'to' to floor_min-1m and omits 'to' once if OANDA still says future."""
+    now_utc = datetime(2026, 12, 21, 6, 26, 15, 172000, tzinfo=UTC)
+    # 1. Normal small skew (+2.2s): first call clamps 'to' to 06:25:00Z and succeeds cleanly
+    candles_start = datetime(2026, 12, 21, 6, 20, 0, tzinfo=UTC)
+    session_clamped = FakeSession(
+        [
+            FakeResponse(200, json_data={"candles": _make_candle_series(candles_start, 5)}),
+            FakeResponse(200, json_data={"candles": []}),
+        ]
+    )
+    feed_clamped = OandaLiveFeed(
+        _make_config(),
+        required_bars=10,
+        session=session_clamped,
+        clock_fn=lambda: now_utc,
+        sleep_fn=lambda _: None,
+    )
+    bars_clamped = feed_clamped.bootstrap("EUR_USD", now_utc=now_utc)
+    assert session_clamped.calls[0]["params"]["to"] == "2026-12-21T06:25:00Z"
+    assert session_clamped.calls[0]["params"]["count"] == "5000"
+    assert len(bars_clamped) == 5
+
+    # 2. Large skew (>60s): OANDA still rejects 'to' with HTTP 400 "Time is in the future"
+    #    -> retries ONCE without 'to' (count only), filters out future/unclosed bars cleanly
+    future_err = {"errorMessage": "Invalid value specified for 'to'. Time is in the future"}
+    session_skew = FakeSession(
+        [
+            FakeResponse(400, json_data=future_err),
+            FakeResponse(
+                200,
+                json_data={
+                    "candles": _make_candle_series(candles_start, 6)
+                    + [_oanda_candle(datetime(2026, 12, 21, 6, 26, 0, tzinfo=UTC), complete=False)]
+                },
+            ),
+            FakeResponse(200, json_data={"candles": []}),
+        ]
+    )
+    feed_skew = OandaLiveFeed(
+        _make_config(),
+        required_bars=10,
+        session=session_skew,
+        clock_fn=lambda: now_utc,
+        sleep_fn=lambda _: None,
+    )
+    bars_skew = feed_skew.bootstrap("EUR_USD", now_utc=now_utc)
+    assert session_skew.calls[0]["params"]["to"] == "2026-12-21T06:25:00Z"
+    assert "to" not in session_skew.calls[1]["params"]
+    assert "from" not in session_skew.calls[1]["params"]
+    assert session_skew.calls[1]["params"]["count"] == "5000"
+    assert len(bars_skew) == 6
+    assert bars_skew[-1].close_time_utc == datetime(2026, 12, 21, 6, 26, 0, tzinfo=UTC)
+
+    # 3. Empty-buffer poll() also clamps 'to' to floor_min-1m and falls back without 'to'
+    session_poll = FakeSession(
+        [
+            FakeResponse(200, json_data={"candles": []}),
+            FakeResponse(400, json_data=future_err),
+            FakeResponse(200, json_data={"candles": _make_candle_series(candles_start, 2)}),
+        ]
+    )
+    feed_poll = OandaLiveFeed(
+        _make_config(),
+        required_bars=5,
+        session=session_poll,
+        clock_fn=lambda: now_utc,
+        sleep_fn=lambda _: None,
+    )
+    feed_poll.bootstrap("EUR_USD", now_utc=now_utc)
+    polled = feed_poll.poll("EUR_USD", now_utc=now_utc)
+    assert session_poll.calls[1]["params"]["to"] == "2026-12-21T06:25:00Z"
+    assert "to" not in session_poll.calls[2]["params"]
+    assert len(polled) == 2
+
+
+

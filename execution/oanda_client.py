@@ -48,6 +48,8 @@ _MAX_FORWARD_PAGES = 50
 _WEEKEND_DURATION = timedelta(hours=49)  # Fri 21:00 UTC -> Sun 22:00 UTC
 _FALLBACK_DAY = date(1970, 1, 1)
 _ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_MAX_ERROR_MESSAGE_LEN = 200
 
 LOGGER = logging.getLogger(__name__)
 
@@ -132,6 +134,42 @@ def _validate_tf_minutes(tf_minutes: int) -> int:
 
 def _format_utc_iso(dt: datetime) -> str:
     return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _floor_to_minute(dt: datetime) -> datetime:
+    return dt.astimezone(UTC).replace(second=0, microsecond=0)
+
+
+def _safe_to_utc(target_utc: datetime, now_utc: datetime) -> datetime:
+    safe_cap = _floor_to_minute(now_utc) - _M1_DELTA
+    return target_utc if target_utc <= safe_cap else safe_cap
+
+
+def _is_future_time_error(exc: OandaApiError) -> bool:
+    msg = str(exc).lower()
+    return "http 400" in msg and "in the future" in msg
+
+
+def _extract_oanda_error_message(response: Any, secret: str) -> str:
+    try:
+        body = response.json()
+    except Exception:
+        return ""
+    if not isinstance(body, Mapping):
+        return ""
+    raw = body.get("errorMessage")
+    if not isinstance(raw, str):
+        return ""
+    cleaned = _CONTROL_CHARS_RE.sub(" ", raw).strip()
+    if not cleaned:
+        return ""
+    if secret:
+        cleaned = cleaned.replace(secret, "[REDACTED]")
+    if "bearer " in cleaned.lower():
+        cleaned = re.sub(r"(?i)bearer\s+\S+", "Bearer [REDACTED]", cleaned)
+    if len(cleaned) > _MAX_ERROR_MESSAGE_LEN:
+        cleaned = cleaned[:_MAX_ERROR_MESSAGE_LEN]
+    return cleaned
 
 
 def default_tick_and_pip(pair: str) -> tuple[float, float]:
@@ -567,15 +605,19 @@ class OandaLiveFeed:
                 return data
 
             if status in FAIL_FAST_STATUS_CODES:
+                err_msg = _extract_oanda_error_message(response, self._config.api_key)
+                suffix = f": {err_msg}" if err_msg else ""
                 raise OandaApiError(
-                    f"OANDA API error HTTP {status} during {context} for {pair}"
+                    f"OANDA API error HTTP {status} during {context} for {pair}{suffix}"
                 )
 
             if status in RETRYABLE_STATUS_CODES:
                 if attempt >= self._max_retries:
+                    err_msg = _extract_oanda_error_message(response, self._config.api_key)
+                    suffix = f": {err_msg}" if err_msg else ""
                     raise OandaApiError(
                         f"OANDA API error HTTP {status} after {self._max_retries + 1} "
-                        f"attempts during {context} for {pair}"
+                        f"attempts during {context} for {pair}{suffix}"
                     )
                 resp_headers = getattr(response, "headers", None) or {}
                 retry_after = _parse_retry_after(
@@ -590,8 +632,10 @@ class OandaLiveFeed:
                 self._sleep_fn(delay)
                 continue
 
+            err_msg = _extract_oanda_error_message(response, self._config.api_key)
+            suffix = f": {err_msg}" if err_msg else ""
             raise OandaApiError(
-                f"OANDA API error HTTP {status} during {context} for {pair}"
+                f"OANDA API error HTTP {status} during {context} for {pair}{suffix}"
             )
 
         raise OandaApiError(  # pragma: no cover - defensive fallback
@@ -698,25 +742,52 @@ class OandaLiveFeed:
         for bar in new_bars:
             bars_by_open[bar.open_time_utc] = bar
 
+    def _fetch_latest_with_skew_fallback(
+        self,
+        pair: str,
+        cursor_to: datetime,
+        now_utc: datetime,
+        *,
+        count: int,
+        context: str,
+        allow_omit_to: bool,
+    ) -> tuple[Mapping[str, Any], tuple[M1BidAskBar, ...]]:
+        safe_to = _safe_to_utc(cursor_to, now_utc)
+        params = {
+            "granularity": "M1",
+            "price": "BA",
+            "to": _format_utc_iso(safe_to),
+            "count": str(count),
+        }
+        try:
+            return self._fetch_candles(pair, params, context=context)
+        except OandaApiError as exc:
+            if not allow_omit_to or not _is_future_time_error(exc):
+                raise
+            fallback_params = {
+                "granularity": "M1",
+                "price": "BA",
+                "count": str(count),
+            }
+            return self._fetch_candles(pair, fallback_params, context=context)
+
     def _fill_backwards(
         self,
         pair: str,
         now_utc: datetime,
         bars_by_open: dict[datetime, M1BidAskBar],
     ) -> None:
-        cursor_to = min(bars_by_open) if bars_by_open else now_utc
-        for _ in range(_MAX_BACKWARD_CHUNKS):
+        cursor_to = _safe_to_utc(min(bars_by_open), now_utc) if bars_by_open else _safe_to_utc(now_utc, now_utc)
+        for chunk_idx in range(_MAX_BACKWARD_CHUNKS):
             if len(bars_by_open) >= self._required_bars:
                 break
-            payload, fetched = self._fetch_candles(
+            payload, fetched = self._fetch_latest_with_skew_fallback(
                 pair,
-                {
-                    "granularity": "M1",
-                    "price": "BA",
-                    "to": _format_utc_iso(cursor_to),
-                    "count": str(OANDA_MAX_COUNT),
-                },
+                cursor_to,
+                now_utc,
+                count=OANDA_MAX_COUNT,
                 context="bootstrap-history",
+                allow_omit_to=(chunk_idx == 0 and not bars_by_open),
             )
             raw_candles = payload.get("candles", ())
             if not raw_candles:
@@ -796,13 +867,14 @@ class OandaLiveFeed:
                 seen_opens={b.open_time_utc for b in buf},
             )
         else:
-            params = {
-                "granularity": "M1",
-                "price": "BA",
-                "to": _format_utc_iso(effective_now),
-                "count": str(MAX_CANDLES_PER_REQUEST),
-            }
-            _, fetched = self._fetch_candles(clean_pair, params, context="poll")
+            _, fetched = self._fetch_latest_with_skew_fallback(
+                clean_pair,
+                effective_now,
+                effective_now,
+                count=MAX_CANDLES_PER_REQUEST,
+                context="poll",
+                allow_omit_to=True,
+            )
             new_bars = [
                 bar for bar in fetched if bar.close_time_utc <= effective_now
             ]
