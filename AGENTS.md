@@ -24,3 +24,7 @@ When a skill references `write_to_file`, `replace_file_content`, or `write_todos
 6. **Write tests first** — never delete, skip, weaken, or mock away a failing test.
 7. **Always verify before stopping** — run `.\scripts\check.ps1` and never run `git commit` without explicit user approval.
 8. **Strictly forbidden** — no lagging indicators (EMAs, RSI, MACD), no SMC/order-block/FVG rules, no ML in `core/`, no news/session calendars, no averaging down or moving SL/TP after entry, and **no live accounts** (demo only).
+
+## V7.1 Research Rulebook
+- All future strategy research, ablations, benchmarks, and promotion decisions MUST obey the 7 immutable laws in `docs/V71_RULEBOOK.md` (plumbing freeze, Rule 14 profile freeze, solo+pair ablation, `$7/lot` + real spread truth, zero per-pair tuning, hard IS+OOS 4-pair promotion gate, and git-revert isolation).
+- Do not evaluate sealed OOS dates (`>= 2025-12-13` UTC) during In-Sample research stages.
